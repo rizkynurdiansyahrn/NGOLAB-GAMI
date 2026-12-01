@@ -1,28 +1,20 @@
-// Klien Membership & Loyalty API (PointLab) untuk NgolabGammi.
-// Kontrak NYATA terverifikasi live 14 Oktober 2026 (lihat komentar lengkap di
-// src/lib/loyaltyContract.ts). Perubahan penting dari kontrak asumsi lama:
-//   - Base URL PointLab (bukan GeastEats): POINTLAB_API_BASE_URL di api.ts
-//     (dev: proxy /pointlab-api; produksi: https://point.ngolab.online).
-//   - Saldo: GET /api/members/{memberId}/points  -> { memberId, points, ... }
-//   - Katalog: GET /api/rewards                  -> { promos: [...] }
-//   - Voucher saya: GET /api/rewards/my (Bearer)
-//   - Redeem: POST /api/rewards/{rewardId}/redeem (Bearer + Idempotency-Key)
-//   - memberId = user.id dari respons login/register PointLab.
-// Endpoint earn BELUM di-deploy server: klien mencoba path kontrak
-// terdokumentasi, lalu path pola MVC; kalau dua-duanya 404 -> LoyaltyError
-// ber-kode EARN_NOT_AVAILABLE (UI menampilkan "belum aktif", poin tetap
-// tercatat lokal sesuai mekanisme kuota harian yang ada).
-import { POINTLAB_API_BASE_URL } from "./api";
+// Klien resmi Membership & Loyalty API (PointLab) untuk NgolabGammi.
+// Semua endpoint mengikuti kontrak yang sudah dikunci:
+//   GET  /api/members/{memberId}/loyalty/balance
+//   POST /api/members/{memberId}/loyalty/points/earn
+//   GET  /api/rewards
+//   GET  /api/members/{memberId}/redemptions
+//   POST /api/members/{memberId}/rewards/{rewardId}/redeem
+// Kontrak coin lama (earn-coins, coin_balance) tidak digunakan lagi.
+import { API_BASE_URL } from "./api";
 import {
   buildBalancePath,
-  buildEarnAltPath,
   buildEarnPath,
-  buildMyVouchersPath,
   buildRedeemPath,
+  buildRedemptionsPath,
   buildRewardsPath,
   createIdempotencyKey,
   createGameSessionId,
-  EARN_NOT_AVAILABLE,
   loyaltyErrorMessage,
   parseEarnResult,
   parseLoyaltyBalance,
@@ -58,7 +50,7 @@ interface RequestOptions {
   body?: unknown;
   idempotencyKey?: string;
   signal?: AbortSignal;
-  /** Base URL alternatif (dipakai untuk pengujian); bawaan server PointLab. */
+  /** Base URL alternatif (dipakai untuk pengujian); bawaan API backend Membership. */
   baseUrl?: string;
 }
 
@@ -70,7 +62,7 @@ async function loyaltyRequest<T>(path: string, options: RequestOptions = {}): Pr
 
   let response: Response;
   try {
-    response = await fetch((options.baseUrl ?? POINTLAB_API_BASE_URL) + path, {
+    response = await fetch((options.baseUrl ?? API_BASE_URL) + path, {
       method: options.method ?? "GET",
       headers,
       body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
@@ -84,16 +76,13 @@ async function loyaltyRequest<T>(path: string, options: RequestOptions = {}): Pr
   const payload = await response.json().catch(() => null);
   if (!response.ok || payload?.success === false) {
     const code = payload?.error?.code ?? payload?.code;
-    const fallback =
-      (typeof payload?.message === "string" && payload.message && payload.message) ||
-      (typeof payload?.error === "string" && payload.error && payload.error) ||
-      "Permintaan ke layanan poin belum berhasil.";
+    const fallback = typeof payload?.message === "string" && payload.message ? payload.message : "Permintaan ke layanan poin belum berhasil.";
     throw new LoyaltyError(loyaltyErrorMessage(response.status, code, fallback), response.status, typeof code === "string" ? code : null);
   }
   return (payload?.data ?? payload) as T;
 }
 
-/** Saldo poin resmi per-member: GET /api/members/{memberId}/points. */
+/** Saldo resmi: loyalty_accounts.current_points. */
 export async function getLoyaltyBalance(
   memberId: string,
   token: string | null,
@@ -104,12 +93,7 @@ export async function getLoyaltyBalance(
   return parseLoyaltyBalance(data, memberId);
 }
 
-/**
- * Kirim poin hasil aktivitas ke server. Endpoint earn belum di-deploy:
- * coba path kontrak terdokumentasi, lalu path pola MVC. Kalau dua-duanya
- * 404, lempar EARN_NOT_AVAILABLE (bukan error misterius) supaya pemanggil
- * bisa menampilkan alasan yang jujur ke pengguna.
- */
+/** Earn points resmi (menggantikan legacy earn-coins). */
 export async function earnPoints(
   memberId: string,
   token: string | null,
@@ -117,65 +101,43 @@ export async function earnPoints(
   signal?: AbortSignal,
   baseUrl?: string,
 ): Promise<EarnPointsResult | null> {
-  const options: RequestOptions = {
+  const data = await loyaltyRequest<unknown>(buildEarnPath(memberId), {
     method: "POST",
     token,
     body: request,
-    idempotencyKey: request.idempotencyKey,
     signal,
     baseUrl,
-  };
-  try {
-    const data = await loyaltyRequest<unknown>(buildEarnPath(memberId), options);
-    return parseEarnResult(data);
-  } catch (error) {
-    if (!(error instanceof LoyaltyError) || error.status !== 404) throw error;
-  }
-  try {
-    const data = await loyaltyRequest<unknown>(buildEarnAltPath(memberId), options);
-    return parseEarnResult(data);
-  } catch (error) {
-    if (error instanceof LoyaltyError && error.status === 404) {
-      throw new LoyaltyError(
-        loyaltyErrorMessage(404, EARN_NOT_AVAILABLE, "Endpoint earn poin belum tersedia di server."),
-        404,
-        EARN_NOT_AVAILABLE,
-      );
-    }
-    throw error;
-  }
+  });
+  return parseEarnResult(data);
 }
 
-/** Katalog hadiah (harga resmi pointsCost; parser menerima bentuk {promos:[...]}). */
+/** Katalog hadiah (field harga resmi: pointsCost). */
 export async function listRewards(signal?: AbortSignal, baseUrl?: string): Promise<RewardItem[]> {
   const data = await loyaltyRequest<unknown>(buildRewardsPath(), { signal, baseUrl });
   return parseRewardItems(data);
 }
 
-/** Voucher milik member yang login (Bearer token). */
+/** Riwayat penukaran hadiah milik member. */
 export async function listRedemptions(
   memberId: string,
   token: string | null,
   signal?: AbortSignal,
   baseUrl?: string,
 ): Promise<RedemptionResult[]> {
-  void memberId; // identitas datang dari token, bukan path
-  const data = await loyaltyRequest<unknown>(buildMyVouchersPath(), { token, signal, baseUrl });
+  const data = await loyaltyRequest<unknown>(buildRedemptionsPath(memberId), { token, signal, baseUrl });
   return parseRedemptionList(data);
 }
 
-/**
- * Tukar hadiah: server cek saldo, potong poin, terbitkan voucher.
- * Respons nyata: { message, voucher, remainingPoints, current_balance }.
- */
+/** Tukar hadiah: server melakukan semuanya secara atomic. */
 export async function redeemReward(
+  memberId: string,
   rewardId: string,
   token: string | null,
   idempotencyKey: string,
   signal?: AbortSignal,
   baseUrl?: string,
 ): Promise<RedemptionResult | null> {
-  const data = await loyaltyRequest<unknown>(buildRedeemPath(rewardId), {
+  const data = await loyaltyRequest<unknown>(buildRedeemPath(memberId, rewardId), {
     method: "POST",
     token,
     body: {},

@@ -84,7 +84,7 @@ export default function Library({ user, onPlay, onSelectDetail, onOpenProfile, o
   };
 
   return (
-    <div className="flex flex-1 flex-col space-y-6 font-sans pb-28">
+    <div className="flex flex-1 flex-col space-y-6 bg-[#FAF9F6] font-sans pb-28">
       {/* Top Header Navigation Bar (Screenshot 4) */}
       <HeaderNav
         breadcrumb="Dashboard Pemain"
@@ -119,7 +119,7 @@ export default function Library({ user, onPlay, onSelectDetail, onOpenProfile, o
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
             placeholder="Cari judul game..."
-            className="w-full bg-white border border-[#E8DFCE] text-slate-900 text-xs font-semibold rounded-2xl pl-10 pr-4 py-3 focus:outline-none focus:ring-2 focus:ring-[#D97706]/40 transition-all shadow-sm"
+            className="w-full bg-white border border-slate-200 text-slate-900 text-xs font-semibold rounded-2xl pl-10 pr-4 py-3 focus:outline-none focus:ring-2 focus:ring-[#D97706]/40 transition-all shadow-sm"
           />
         </div>
       </div>
@@ -140,8 +140,8 @@ export default function Library({ user, onPlay, onSelectDetail, onOpenProfile, o
               onClick={() => setSelectedCategory(pill)}
               className={`px-5 py-2 rounded-full text-xs font-extrabold transition-all shrink-0 ${
                 isActive
-                  ? "bg-[#D97706] text-slate-900 shadow-md shadow-[#D97706]/30"
-                  : "bg-white text-slate-600 hover:bg-[#FBF9F6] border border-[#E8DFCE]"
+                  ? "bg-[#D97706] text-white shadow-md shadow-[#D97706]/30"
+                  : "bg-white text-slate-600 hover:bg-slate-100 border border-slate-200"
               }`}
             >
               {pill}
@@ -200,9 +200,9 @@ export default function Library({ user, onPlay, onSelectDetail, onOpenProfile, o
               <p className="text-[9px] font-bold text-slate-500 uppercase">PROGRESS</p>
               <p className="text-sm font-black tabular-nums text-slate-900">4 / 10</p>
             </div>
-            <div className="bg-black/40 px-3 py-1.5 rounded-xl border border-[#E8DFCE] text-center">
-              <p className="text-[9px] font-bold text-slate-500 uppercase">HADIAH</p>
-              <p className="text-sm font-black tabular-nums text-[#D97706]">+500 PTS</p>
+            <div className="bg-black/40 px-3 py-1.5 rounded-xl border border-white/10 text-center">
+              <p className="text-[9px] font-bold text-slate-400 uppercase">HADIAH</p>
+              <p className="text-sm font-black text-[#D97706]">+500 PTS</p>
             </div>
           </div>
         </div>
@@ -210,7 +210,7 @@ export default function Library({ user, onPlay, onSelectDetail, onOpenProfile, o
         <button
           type="button"
           onClick={() => onPlay("ngolab-catch")}
-          className="relative z-10 inline-flex items-center gap-2 bg-[#D97706] hover:bg-[#B45309] text-white font-black text-xs uppercase tracking-wider px-6 py-3.5 rounded-2xl shadow-lg shadow-[#D97706]/30 transition-all active:scale-95 shrink-0"
+          className="relative z-10 inline-flex items-center gap-2 bg-[#D97706] hover:bg-[#FF6611] text-white font-black text-xs uppercase tracking-wider px-6 py-3.5 rounded-2xl shadow-lg shadow-[#D97706]/30 transition-all active:scale-95 shrink-0"
         >
           <Play className="w-4 h-4 fill-white" />
           <span>MAIN SEKARANG</span>

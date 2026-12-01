@@ -1,70 +1,133 @@
 import React, { useEffect, useState } from "react";
-import { ArrowLeft, Trophy } from "lucide-react";
+import { Award, Crown, Medal, RefreshCw, Trophy } from "lucide-react";
 import type { AppUser } from "../data/appData";
-import { fetchLeaderboard } from "../lib/ngolabApi";
-import { normalizeName, type LeaderboardEntry } from "../lib/ngolabContract";
+import { API_BASE_URL } from "../lib/api";
+import { DEFAULT_AVATAR } from "../lib/userProfile";
 
-type LoadState = "loading" | "ready" | "failed";
+interface LeaderboardEntry {
+  rank: number;
+  id: string;
+  nama: string;
+  points: number;
+  avatar: string;
+  tier: string;
+}
 
-const SKELETON_ROWS = [0, 1, 2, 3];
+interface MobileLeaderboardProps {
+  user: AppUser;
+  accessToken?: string | null;
+  onRankResolved?: (rank: number) => void;
+}
 
-export default function MobileLeaderboard({ user, onBack }: { user: AppUser; onBack?: () => void }) {
-  const [entries, setEntries] = useState<LeaderboardEntry[] | null>(null);
-  const [state, setState] = useState<LoadState>("loading");
+export default function MobileLeaderboard({
+  user,
+  accessToken,
+  onRankResolved,
+}: MobileLeaderboardProps) {
+  const [entries, setEntries] = useState<LeaderboardEntry[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [reloadTick, setReloadTick] = useState(0);
 
   useEffect(() => {
     const controller = new AbortController();
-    setState("loading");
-    fetchLeaderboard(controller.signal).then((data) => {
-      if (controller.signal.aborted) return;
-      setEntries(data);
-      setState(data && data.length > 0 ? "ready" : "failed");
-    });
+    setLoading(true);
+    setError("");
+    fetch(`${API_BASE_URL}/api/leaderboard`, {
+      cache: "no-store",
+      headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined,
+      signal: controller.signal,
+    })
+      .then(async (res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json();
+      })
+      .then((raw) => {
+        if (controller.signal.aborted) return;
+        const list = Array.isArray(raw)
+          ? raw
+          : Array.isArray(raw?.leaderboard)
+            ? raw.leaderboard
+            : Array.isArray(raw?.data)
+              ? raw.data
+              : [];
+        const mapped: LeaderboardEntry[] = list.map((item: any, idx: number) => ({
+          rank: Number(item.rank) > 0 ? Number(item.rank) : idx + 1,
+          id: String(item.id ?? idx + 1),
+          nama: String(item.nama || item.name || "Member Ngolab"),
+          points: Number(item.points ?? item.currentPoints ?? item.coin_balance ?? 0),
+          avatar: String(item.avatar_url || item.avatar || DEFAULT_AVATAR),
+          tier: String(item.tier || "Classmate"),
+        }));
+        setEntries(mapped);
+        const myEntry = mapped.find((e) => String(e.id) === String(user.id));
+        if (myEntry && onRankResolved) {
+          onRankResolved(myEntry.rank);
+        }
+      })
+      .catch((err) => {
+        if (controller.signal.aborted) return;
+        console.warn("Gagal memuat leaderboard:", err);
+        setError("Papan peringkat belum dapat dimuat dari server.");
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
     return () => controller.abort();
-  }, []);
+  }, [accessToken, user.id, reloadTick]);
 
-  const myEntry =
-    entries?.find((entry) => normalizeName(entry.name) === normalizeName(user.name)) ?? null;
+  const myRank = entries.find((e) => String(e.id) === String(user.id))?.rank ?? user.rank;
 
   return (
-    <main className="mx-auto w-full max-w-4xl p-6 pb-32 text-slate-800">
-      <div className="mb-2 flex items-center gap-3">
-        {onBack && (
-          <button
-            id="btn_kembali_beranda"
-            type="button"
-            onClick={onBack}
-            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 transition-colors hover:border-[#FF5500] hover:text-[#FF5500]"
-            aria-label="Kembali ke beranda"
-          >
-            <ArrowLeft className="h-4 w-4" />
-          </button>
-        )}
-        <h2 className="text-3xl font-extrabold text-slate-900">Papan Skor</h2>
+    <main className="mx-auto w-full max-w-4xl p-4 sm:p-6 pb-32 text-slate-800">
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-2xl sm:text-3xl font-extrabold text-slate-900">Papan Skor Kampus</h2>
+          <p className="mt-1 text-sm text-slate-500">Peringkat real-time pemain berdasarkan Loyalty Points.</p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setReloadTick((v) => v + 1)}
+          className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 shadow-sm hover:bg-slate-50"
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin text-[#D97706]" : ""}`} />
+          Segarkan
+        </button>
       </div>
-      <p className="mb-6 text-sm text-slate-500">Peringkat pemain berdasarkan Loyalty Points.</p>
-      <section className="mb-4 flex items-center gap-4 rounded-2xl border border-slate-200 bg-white p-5">
-        <img src={user.avatar} alt={user.name} className="h-12 w-12 rounded-full object-cover" />
-        <div className="flex-1"><h3 className="font-bold">{user.name}</h3><p className="text-xs text-slate-500">{myEntry ? "Peringkat #" + myEntry.rank : "Peringkat belum tersedia"}</p></div>
-        <span className="font-bold text-[#FF5500]">{user.pointsAvailable === false ? "Saldo belum tersedia" : user.points.toLocaleString() + " PT"}</span>
+
+      {/* Kartu Posisi Pengguna */}
+      <section className="mb-6 flex items-center gap-4 rounded-2xl border-2 border-[#D97706]/30 bg-gradient-to-r from-orange-50 via-white to-amber-50 p-5 shadow-sm">
+        <img
+          src={user.avatar || DEFAULT_AVATAR}
+          alt={user.name}
+          className="h-12 w-12 rounded-full border-2 border-[#D97706] object-cover"
+          referrerPolicy="no-referrer"
+        />
+        <div className="min-w-0 flex-1">
+          <p className="text-[10px] font-black uppercase tracking-wider text-[#D97706]">POSISI KAMU</p>
+          <h3 className="truncate font-extrabold text-slate-900">{user.name}</h3>
+          <p className="text-xs font-semibold text-slate-500">
+            {myRank ? `Peringkat #${myRank}` : "Belum masuk 50 besar"}
+          </p>
+        </div>
+        <span className="shrink-0 rounded-xl bg-[#D97706] px-3.5 py-2 text-sm font-black text-white shadow-sm">
+          {user.pointsAvailable === false ? "—" : `${user.points.toLocaleString()} PT`}
+        </span>
       </section>
-      {state === "loading" && (
-        <section className="space-y-2" aria-busy="true" aria-label="Memuat peringkat">
-          {SKELETON_ROWS.map((row) => (
-            <div key={row} className="flex items-center gap-3 rounded-2xl border border-slate-200 bg-white p-4">
-              <div className="h-8 w-8 animate-pulse rounded-full bg-slate-200" />
-              <div className="h-10 w-10 animate-pulse rounded-full bg-slate-200" />
-              <div className="flex-1 space-y-2">
-                <div className="h-3 w-1/2 animate-pulse rounded bg-slate-200" />
-                <div className="h-3 w-1/4 animate-pulse rounded bg-slate-100" />
-              </div>
-              <div className="h-4 w-14 animate-pulse rounded bg-slate-200" />
-            </div>
-          ))}
+
+      {loading && (
+        <section role="status" className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm font-semibold text-slate-500">
+          Memuat peringkat pemain...
         </section>
       )}
 
-      {state === "failed" && (
+      {!loading && error && (
+        <section role="alert" className="rounded-2xl border border-amber-200 bg-amber-50 p-6 text-center text-sm font-semibold text-amber-800">
+          {error}
+        </section>
+      )}
+
+      {!loading && !error && entries.length === 0 && (
         <section className="rounded-2xl border border-slate-200 bg-white p-8 text-center">
           <Trophy className="mx-auto mb-3 h-10 w-10 text-slate-300" />
           <p className="font-semibold text-slate-700">Peringkat poin belum tersedia.</p>
@@ -72,33 +135,57 @@ export default function MobileLeaderboard({ user, onBack }: { user: AppUser; onB
         </section>
       )}
 
-      {state === "ready" && entries && (
-        <section className="space-y-2">
-          {entries.map((entry) => {
-            const isMe =
-              myEntry !== null &&
-              entry.rank === myEntry.rank &&
-              normalizeName(entry.name) === normalizeName(user.name);
+      {!loading && !error && entries.length > 0 && (
+        <section className="overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm divide-y divide-slate-100">
+          {entries.map((entry, idx) => {
+            const isCurrentUser = String(entry.id) === String(user.id);
+            const badgeIcon =
+              entry.rank === 1 ? (
+                <Crown className="h-5 w-5 text-amber-500 fill-amber-400" />
+              ) : entry.rank === 2 ? (
+                <Medal className="h-5 w-5 text-slate-400" />
+              ) : entry.rank === 3 ? (
+                <Award className="h-5 w-5 text-amber-700" />
+              ) : null;
+
             return (
               <div
-                key={entry.rank + "-" + entry.name}
-                className={`flex items-center gap-3 rounded-2xl border bg-white p-4 ${
-                  isMe ? "border-[#FF5500] ring-1 ring-[#FF5500]" : "border-slate-200"
+                key={entry.id}
+                id={idx === 0 ? "list_rank_1" : undefined}
+                className={`flex items-center gap-3.5 px-4 py-3.5 sm:px-6 transition-colors ${
+                  isCurrentUser ? "bg-orange-50/70" : "hover:bg-slate-50"
                 }`}
               >
-                <span className="w-8 text-center text-lg font-extrabold text-slate-400">#{entry.rank}</span>
-                {entry.avatar ? (
-                  <img src={entry.avatar} alt={entry.name} className="h-10 w-10 rounded-full object-cover" />
-                ) : (
-                  <span className="flex h-10 w-10 items-center justify-center rounded-full bg-slate-100 text-sm font-bold text-slate-500">
-                    {entry.name.charAt(0).toUpperCase()}
-                  </span>
-                )}
-                <div className="min-w-0 flex-1">
-                  <h3 className="truncate font-bold text-slate-800">{entry.name}</h3>
-                  {isMe && <p className="text-xs font-semibold text-[#FF5500]">Kamu</p>}
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-slate-100 font-black text-xs text-slate-700">
+                  {badgeIcon ?? `#${entry.rank}`}
                 </div>
-                <span className="font-bold text-[#FF5500]">{entry.points.toLocaleString()} PT</span>
+                <img
+                  src={entry.avatar || DEFAULT_AVATAR}
+                  alt={entry.nama}
+                  className="h-10 w-10 shrink-0 rounded-full border border-slate-200 object-cover bg-slate-100"
+                  referrerPolicy="no-referrer"
+                  onError={(e) => {
+                    (e.currentTarget as HTMLImageElement).src = DEFAULT_AVATAR;
+                  }}
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <h4 className="truncate text-sm font-extrabold text-slate-900">
+                      {entry.nama}
+                    </h4>
+                    {isCurrentUser && (
+                      <span className="rounded-full bg-[#D97706] px-2 py-0.5 text-[9px] font-black uppercase text-white">
+                        Kamu
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] font-semibold text-slate-500">{entry.tier}</p>
+                </div>
+                <div className="text-right shrink-0">
+                  <p className="text-sm font-black text-[#D97706]">
+                    {entry.points.toLocaleString()} PT
+                  </p>
+                </div>
               </div>
             );
           })}

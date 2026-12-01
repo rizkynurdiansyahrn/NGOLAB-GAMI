@@ -47,7 +47,7 @@ export default function GameDetail({
   ];
 
   return (
-    <div className="flex flex-col min-h-screen w-full bg-[radial-gradient(ellipse_at_10%_-10%,rgba(255,85,0,0.18),transparent_50%),linear-gradient(180deg,#FAF9F6,#FAF9F6,#FAF9F6)] font-sans pb-24">
+    <div className="flex flex-col min-h-screen w-full bg-[#FAF9F6] font-sans pb-24">
       {/* Top Header Nav Bar */}
       <div className="px-4 sm:px-6 lg:px-8 max-w-7xl mx-auto w-full pt-4">
         <HeaderNav breadcrumb="Game Detail" user={user} onOpenProfile={onOpenProfile} onLogout={onLogout} />
@@ -78,7 +78,7 @@ export default function GameDetail({
             <div className="absolute bottom-6 left-6 right-6 flex flex-col sm:flex-row sm:items-end justify-between gap-4 z-20">
               <div>
                 <div className="flex items-center gap-2 mb-2">
-                  <span className="bg-[#D97706] text-slate-900 text-[10px] font-black uppercase px-2.5 py-1 rounded-md tracking-wider">
+                  <span className="bg-[#D97706] text-white text-[10px] font-black uppercase px-2.5 py-1 rounded-md tracking-wider">
                     {game.category}
                   </span>
                   <span className="bg-white/20 backdrop-blur-md text-slate-900 text-[10px] font-bold uppercase px-2.5 py-1 rounded-md tracking-wider">
@@ -113,7 +113,7 @@ export default function GameDetail({
                 <button
                   type="button"
                   onClick={() => onPlay(game.id)}
-                  className="px-6 py-3 bg-[#D97706] hover:bg-[#D97706] text-slate-900 font-bold text-sm rounded-full shadow-lg shadow-[#D97706]/30 transition-all active:scale-95"
+                  className="px-6 py-3 bg-[#D97706] hover:bg-[#FF6611] text-white font-bold text-sm rounded-full shadow-lg shadow-[#D97706]/30 transition-all active:scale-95"
                 >
                   Main Sekarang
                 </button>
@@ -133,7 +133,7 @@ export default function GameDetail({
                   onClick={() => setActiveTab("deskripsi")}
                   className={`flex-1 py-2 text-xs font-bold rounded-xl transition-all ${
                     activeTab === "deskripsi"
-                      ? "bg-[#D97706] text-slate-900 shadow-sm"
+                      ? "bg-[#D97706] text-white shadow-sm"
                       : "text-slate-500 hover:text-slate-900"
                   }`}
                 >
@@ -143,7 +143,7 @@ export default function GameDetail({
                   onClick={() => setActiveTab("aturan")}
                   className={`flex-1 py-2 text-xs font-bold rounded-xl transition-all ${
                     activeTab === "aturan"
-                      ? "bg-[#D97706] text-slate-900 shadow-sm"
+                      ? "bg-[#D97706] text-white shadow-sm"
                       : "text-slate-500 hover:text-slate-900"
                   }`}
                 >
@@ -153,7 +153,7 @@ export default function GameDetail({
                   onClick={() => setActiveTab("hadiah")}
                   className={`flex-1 py-2 text-xs font-bold rounded-xl transition-all ${
                     activeTab === "hadiah"
-                      ? "bg-[#D97706] text-slate-900 shadow-sm"
+                      ? "bg-[#D97706] text-white shadow-sm"
                       : "text-slate-500 hover:text-slate-900"
                   }`}
                 >
@@ -171,7 +171,7 @@ export default function GameDetail({
 
                   {/* Info Chips */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div className="flex items-center gap-3 bg-[#F6F3EE] border border-[#E8DFCE] p-4 rounded-2xl">
+                    <div className="flex items-center gap-3 bg-slate-50 border border-slate-200 p-4 rounded-2xl">
                       <div className="w-10 h-10 rounded-xl bg-[#D97706]/10 text-[#D97706] flex items-center justify-center">
                         <Gamepad2 className="w-5 h-5" />
                       </div>
@@ -185,7 +185,7 @@ export default function GameDetail({
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-3 bg-[#F6F3EE] border border-[#E8DFCE] p-4 rounded-2xl">
+                    <div className="flex items-center gap-3 bg-slate-50 border border-slate-200 p-4 rounded-2xl">
                       <div className="w-10 h-10 rounded-xl bg-[#D97706]/10 text-[#D97706] flex items-center justify-center">
                         <Clock className="w-5 h-5" />
                       </div>
@@ -273,12 +273,12 @@ export default function GameDetail({
                 PROGRES LEVEL {user?.level ?? 1} ({Math.round(((user?.exp ?? 0) / (user?.nextExp ?? 100)) * 100)}%)
               </p>
 
-              <div className="w-full bg-[#EFEAE2] h-2 rounded-full overflow-hidden mb-4">
+              <div className="w-full bg-slate-200 h-2 rounded-full overflow-hidden mb-4">
                 <div className="bg-[#D97706] h-full rounded-full" style={{ width: `${Math.min(100, ((user?.exp ?? 0) / (user?.nextExp ?? 100)) * 100)}%` }} />
               </div>
 
               <div className="grid grid-cols-2 gap-3">
-                <div className="p-3 bg-[#F6F3EE] rounded-2xl border border-[#F0EAE0] flex items-center gap-2">
+                <div className="p-3 bg-slate-50 rounded-2xl border border-slate-100 flex items-center gap-2">
                   <Award className="w-5 h-5 text-[#D97706]" />
                   <div>
                     <p className="text-sm font-black text-slate-900">—</p>
@@ -286,7 +286,7 @@ export default function GameDetail({
                   </div>
                 </div>
 
-                <div className="p-3 bg-[#F6F3EE] rounded-2xl border border-[#F0EAE0] flex items-center gap-2">
+                <div className="p-3 bg-slate-50 rounded-2xl border border-slate-100 flex items-center gap-2">
                   <Zap className="w-5 h-5 text-[#D97706]" />
                   <div>
                     <p className="text-sm font-black text-slate-900">{user?.pointsAvailable === false ? "—" : (user?.points ?? 0).toLocaleString()}</p>
@@ -297,8 +297,8 @@ export default function GameDetail({
             </div>
 
             {/* Widget 3: Ready to Play Card */}
-            <div className="bg-[#F6F3EE] rounded-3xl p-6 shadow-sm border border-[#E8DFCE] text-left">
-              <div className="w-10 h-10 rounded-xl bg-[#D97706] text-slate-900 flex items-center justify-center mb-3">
+            <div className="bg-slate-50 rounded-3xl p-6 shadow-sm border border-slate-200 text-left">
+              <div className="w-10 h-10 rounded-xl bg-[#D97706] text-white flex items-center justify-center mb-3">
                 <Gamepad2 className="w-6 h-6" />
               </div>
               <h4 className="text-sm font-extrabold text-slate-900 mb-1">
@@ -310,7 +310,7 @@ export default function GameDetail({
               <button
                 type="button"
                 onClick={() => onPlay(game.id)}
-                className="w-full py-3 bg-[#D97706] hover:bg-[#D97706] text-slate-900 font-extrabold text-xs rounded-2xl shadow-md shadow-[#D97706]/20 transition-all active:scale-95"
+                className="w-full py-3 bg-[#D97706] hover:bg-[#FF6611] text-white font-extrabold text-xs rounded-2xl shadow-md shadow-[#D97706]/20 transition-all active:scale-95"
               >
                 Mulai Main
               </button>

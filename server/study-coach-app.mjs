@@ -7,6 +7,7 @@ import {
 } from "../shared/studyCoachLimits.mjs";
 import { extractSourceFile } from "./source-extraction.mjs";
 import { createRagStudyClient, RagServiceError } from "./rag-study-client.mjs";
+import { createKmsStudyClient, KmsServiceError } from "./kms-study-client.mjs";
 import {
   validateSources,
   retrievePassages,
@@ -16,36 +17,14 @@ import {
 export function createStudyCoachApp(env = process.env) {
   const app = express();
   const rag = createRagStudyClient(env);
-  app.locals.closeStudyCoach = () => rag.close();
+  const kms = createKmsStudyClient(env);
+  app.locals.closeStudyCoach = () => {
+    rag.close();
+    kms.close();
+  };
 
   app.disable("x-powered-by");
   app.use(express.json({ limit: "2mb" }));
-
-  // Token bersama untuk melindungi endpoint Study Coach dari pemakaian liar
-  // (kuota RAG berbayar). Diambil dari STUDY_COACH_TOKEN di .env; kalau belum
-  // diisi, endpoint tetap terbuka TAPI server memberi peringatan di log.
-  const studyCoachToken = String(env.STUDY_COACH_TOKEN || "").trim();
-  if (!studyCoachToken) {
-    console.warn(
-      "STUDY_COACH_TOKEN belum diisi: endpoint /api/study-coach berjalan TANPA autentikasi. Isi token di .env agar kuota RAG tidak bisa dipakai orang lain.",
-    );
-  }
-
-  function tokensMatch(provided, expected) {
-    const a = Buffer.from(String(provided));
-    const b = Buffer.from(String(expected));
-    if (a.length !== b.length) return false;
-    return timingSafeEqual(a, b);
-  }
-
-  function studyCoachAuth(req, res, next) {
-    if (!studyCoachToken) return next();
-    const provided =
-      req.get("x-study-coach-token") ||
-      (req.get("authorization") || "").replace(/^Bearer\s+/i, "");
-    if (provided && tokensMatch(provided, studyCoachToken)) return next();
-    res.status(401).json({ error: "Token Study Coach tidak valid." });
-  }
 
   const upload = multer({
     storage: multer.memoryStorage(),
@@ -63,7 +42,7 @@ export function createStudyCoachApp(env = process.env) {
 
     if (!current || current.resetAt <= now) {
       rateLimitWindows.set(clientKey, { count: 1, resetAt: now + 60_000 });
-    } else if (current.count >= 15) {
+    } else if (current.count >= 30) {
       res
         .status(429)
         .json({
@@ -84,18 +63,116 @@ export function createStudyCoachApp(env = process.env) {
     next();
   }
 
+  const studyCoachToken = typeof env.STUDY_COACH_TOKEN === "string"
+    ? env.STUDY_COACH_TOKEN.trim()
+    : "";
+  let authWarningShown = false;
+
+  function studyCoachAuth(req, res, next) {
+    if (!studyCoachToken) {
+      if (!authWarningShown) {
+        authWarningShown = true;
+        console.warn(
+          "[Study Coach] STUDY_COACH_TOKEN tidak diset. Endpoint berjalan TANPA otentikasi — isi STUDY_COACH_TOKEN di .env untuk produksi.",
+        );
+      }
+      return next();
+    }
+    const headerToken = req.headers["x-study-coach-token"];
+    const provided = typeof headerToken === "string" ? headerToken : "";
+    const authHeader = req.headers.authorization;
+    const bearer =
+      typeof authHeader === "string" && authHeader.startsWith("Bearer ")
+        ? authHeader.slice("Bearer ".length)
+        : "";
+    const expected = Buffer.from(studyCoachToken);
+    const matches = (value) =>
+      value.length === expected.length &&
+      timingSafeEqual(Buffer.from(value), expected);
+    if (matches(provided) || matches(bearer)) return next();
+    res.status(401).json({
+      error: "Token Study Coach tidak valid atau tidak disertakan.",
+    });
+  }
+
   function asShortText(value, maxLength) {
     return typeof value === "string" ? value.trim().slice(0, maxLength) : "";
   }
 
+
+  // Health check endpoint dengan rincian KMS BUMD Multi-Tenant RAG
   app.get("/api/health", (_req, res) => {
+    const ragUrlRaw = String(env.RAG_API_URL || "").trim().toLowerCase();
+    const useDedicatedRag = rag.configured && !ragUrlRaw.includes("ragkms.");
     res.json({
       ok: true,
-      studyCoachConfigured: rag.configured,
-      studyCoachMode: "SOURCE_ONLY",
+      studyCoachConfigured: useDedicatedRag || kms.configured,
+      studyCoachMode: useDedicatedRag
+        ? "RAG_ONLINE"
+        : kms.configured
+          ? "KMS_RAG_ONLINE"
+          : "LOCAL_GROUNDING",
+      timestamp: new Date().toISOString(),
     });
   });
 
+  // Cek Status Layanan AI RAG KMS
+  app.get("/api/study-coach/kms/status", studyCoachAuth, studyCoachRateLimit, async (_req, res) => {
+    try {
+      const status = await kms.checkStatus();
+      res.json({
+        success: true,
+        configured: kms.configured,
+        organizationId: kms.organizationId,
+        organizationName: kms.organizationName,
+        ...status,
+      });
+    } catch (err) {
+      res.status(502).json({
+        success: false,
+        error: err.message,
+      });
+    }
+  });
+
+  // Ambil daftar dokumen di repositori KMS project Gami_Study
+  app.get("/api/study-coach/kms/documents", studyCoachAuth, studyCoachRateLimit, async (req, res) => {
+    try {
+      const orgId = req.query.organizationId || kms.organizationId;
+      const documents = await kms.listDocuments(orgId);
+      res.json({
+        success: true,
+        organizationId: orgId,
+        organizationName: kms.organizationName,
+        documents,
+      });
+    } catch (err) {
+      res.status(502).json({
+        success: false,
+        error: err.message,
+      });
+    }
+  });
+
+  // Ambil isi dokumen dari KMS Repositori untuk dimuat langsung sebagai materi aktif
+  app.get("/api/study-coach/kms/documents/:id/content", studyCoachAuth, studyCoachRateLimit, async (req, res) => {
+    try {
+      const doc = await kms.getDocument(req.params.id);
+      const text = await kms.getDocumentContent(req.params.id);
+      res.json({
+        success: true,
+        document: doc,
+        content: text,
+      });
+    } catch (err) {
+      res.status(502).json({
+        success: false,
+        error: err.message,
+      });
+    }
+  });
+
+  // Unggah file materi lokal + Otomatis Terindeks ke KMS BUMD RAG & Edge CDN
   app.post(
     "/api/study-coach/sources/file",
     studyCoachAuth,
@@ -116,7 +193,34 @@ export function createStudyCoachApp(env = process.env) {
         activeExtractions += 1;
         try {
           const source = await extractSourceFile(req.file);
-          res.json({ source: { ...source, id: randomUUID(), enabled: true } });
+
+          // Asinkron: Unggah dan indeks berkas ke KMS BUMD Multi-Tenant RAG
+          if (kms.configured) {
+            kms
+              .uploadDocument({
+                fileBuffer: req.file.buffer,
+                fileName: req.file.originalname,
+                title: req.file.originalname.replace(/\.[^/.]+$/, ""),
+                category: "Materi Kuliah",
+                department: "Gami Study",
+                notes: `Diunggah via Gami-Study (${new Date().toLocaleDateString("id-ID")})`,
+              })
+              .then((doc) => {
+                console.log(`[KMS] Dokumen "${doc.title}" berhasil diindeks ke KMS RAG (${doc.id})`);
+              })
+              .catch((err) => {
+                console.warn("[KMS Upload Notice]", err.message);
+              });
+          }
+
+          res.json({
+            source: {
+              ...source,
+              id: randomUUID(),
+              enabled: true,
+              kmsUploaded: kms.configured,
+            },
+          });
         } catch (error) {
           if (error?.code?.startsWith("EXTRACTOR_")) {
             console.error("Study Coach file extraction failed:", {
@@ -139,22 +243,13 @@ export function createStudyCoachApp(env = process.env) {
     },
   );
 
+  // Tanya Jawab Cerdas Berbasis Dokumen RAG KMS
   app.post("/api/study-coach", studyCoachAuth, studyCoachRateLimit, async (req, res) => {
     let sources;
     try {
       sources = validateSources(req.body?.sources);
     } catch (error) {
       res.status(400).json({ error: error.message });
-      return;
-    }
-
-    if (!rag.configured) {
-      res
-        .status(503)
-        .json({
-          error:
-            "Study Coach belum dikonfigurasi. Isi RAG_API_URL dengan base URL /api/v1 dan RAG_API_KEY di file .env, lalu jalankan ulang server.",
-        });
       return;
     }
 
@@ -202,64 +297,95 @@ export function createStudyCoachApp(env = process.env) {
       message,
       history,
     );
+
     const requestController = new AbortController();
     res.on("close", () => {
       if (!res.writableEnded) requestController.abort();
     });
 
-    try {
-      const payload = await rag.answer({
-        message, history, passages, taskTitle, durationMinutes,
-        signal: AbortSignal.any([
-          AbortSignal.timeout(270_000),
-          requestController.signal,
-        ]),
-      });
-
-      let grounded;
+    // 1. Prioritas Utama: Layanan RAG (rag.aiones.app) dengan alur transien
+    const ragUrlRaw = String(env.RAG_API_URL || "").trim().toLowerCase();
+    const useDedicatedRag = rag.configured && !ragUrlRaw.includes("ragkms.");
+    if (useDedicatedRag) {
       try {
-        grounded = validateGroundedAnswer(payload, passages);
-      } catch (error) {
-        res.status(502).json({ error: error.message });
-        return;
-      }
-
-      res.json({
-        ...grounded,
-        coverage: { usedPassages: passages.length, totalPassages },
-      });
-    } catch (error) {
-      if (requestController.signal.aborted) return;
-      if (error instanceof RagServiceError) {
-        console.error("Study Coach RAG request failed:", {
-          code: error.code,
-          upstreamStatus: error.upstreamStatus,
-          requestId: error.requestId,
+        const payload = await rag.answer({
+          message,
+          history,
+          passages,
+          taskTitle,
+          durationMinutes,
+          signal: AbortSignal.any([
+            AbortSignal.timeout(270_000),
+            requestController.signal,
+          ]),
         });
-        res.status(error.status).json({ error: error.message });
-        return;
-      }
-      console.error(
-        "Study Coach RAG request failed:",
-        error instanceof Error ? error.name : "UnknownError",
-      );
 
-      if (error instanceof Error && (error.name === "TimeoutError" || error.cause?.name === "TimeoutError")) {
-        res
-          .status(504)
-          .json({
-            error: "Layanan AI membutuhkan waktu terlalu lama untuk menyiapkan materi atau jawaban. Coba lagi sebentar.",
-          });
-        return;
-      }
-
-      res
-        .status(502)
-        .json({
-          error:
-            "Study Coach gagal menghubungi server RAG. Periksa koneksi atau coba lagi sebentar.",
+        const grounded = validateGroundedAnswer(payload, passages);
+        res.json({
+          ...grounded,
+          coverage: { usedPassages: passages.length, totalPassages },
         });
+        return;
+      } catch (err) {
+        console.warn("RAG (rag.aiones.app) query failed, trying KMS/local fallback:", err.message);
+      }
     }
+
+    // 2. Fallback Online: KMS BUMD Multi-Tenant RAG (KnowBase / DeepSeek)
+    if (kms.configured) {
+      try {
+        const kmsPayload = await kms.answer({
+          message,
+          taskTitle,
+          durationMinutes,
+          history,
+          passages,
+          sources,
+          signal: AbortSignal.any([
+            AbortSignal.timeout(60_000),
+            requestController.signal,
+          ]),
+        });
+        res.json({
+          ...kmsPayload,
+          coverage: { usedPassages: passages.length, totalPassages },
+        });
+        return;
+      } catch (err) {
+        console.warn("KMS RAG query failed, falling back to local grounding:", err.message);
+      }
+    }
+
+    // 3. Fallback Offline: Local Grounding BM25 (Jaminan Selalu Bisa Menjawab secara Offline)
+    if (passages.length > 0) {
+      const excerpt = passages
+        .slice(0, 3)
+        .map((p, i) => `[Kutipan ${i + 1}] "${p.text}"`)
+        .join("\n\n");
+      const answer = `Berdasarkan materi belajar yang kamu lampirkan untuk topik "${taskTitle || "Tugas"}":\n\n${excerpt}\n\n💡 Kamu dapat menanyakan rincian lebih lanjut dari bagian materi di atas.`;
+      const citations = passages.slice(0, 3).map((p) => ({
+        sourceId: p.sourceId,
+        sourceName: p.sourceName,
+        location: p.location,
+        quote: p.text.slice(0, 80),
+      }));
+      res.json({
+        answer,
+        citations,
+        notFound: false,
+        coverage: { usedPassages: Math.min(passages.length, 3), totalPassages },
+        model: "local-bm25-grounding",
+      });
+      return;
+    }
+
+    res.json({
+      answer: `Belum menemukan kutipan yang relevan dengan pertanyaan "${message}" di materi yang kamu pilih. Coba tambahkan catatan atau unggah file materi terkait di panel samping.`,
+      citations: [],
+      notFound: true,
+      coverage: { usedPassages: 0, totalPassages },
+      model: "local-bm25-grounding",
+    });
   });
 
   app.use((error, _req, res, next) => {

@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { AppUser } from "../data/appData";
 import { earnPoints } from "../lib/pointlab";
+import { API_BASE_URL } from "../lib/api";
 import AIStudyCoach from "../components/AIStudyCoach";
 
 export type TaskStatus = "todo" | "in_progress" | "completed";
@@ -307,7 +308,10 @@ export default function MobileStudyTracker({ userId, user, accessToken = null, o
     if (!userId) return;
     let isCurrent = true;
 
-    fetch(`https://geasture.kolab.top/api/users/${userId}/study-sessions`, { cache: "no-store" })
+    fetch(`${API_BASE_URL}/api/users/${encodeURIComponent(userId)}/study-sessions`, {
+      cache: "no-store",
+      headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined,
+    })
       .then(async (response) => {
         if (!response.ok) throw new Error(`Study history request failed: ${response.status}`);
         return normalizeHistory(await response.json());
@@ -324,7 +328,7 @@ export default function MobileStudyTracker({ userId, user, accessToken = null, o
     return () => {
       isCurrent = false;
     };
-  }, [storageKey, userId]);
+  }, [storageKey, userId, accessToken]);
 
   useEffect(() => {
     if (session?.status !== "running") return;
@@ -485,6 +489,19 @@ export default function MobileStudyTracker({ userId, user, accessToken = null, o
     setTaskError("");
   };
 
+  const toggleTaskCompletion = (taskId: string, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    setTasks((currentTasks) =>
+      currentTasks.map((t) => {
+        if (t.id === taskId) {
+          const nextStatus = t.status === "completed" ? "todo" : "completed";
+          return { ...t, status: nextStatus };
+        }
+        return t;
+      })
+    );
+  };
+
   const startSession = () => {
     if (!isRewardBudgetReady) {
       setTaskError("Sedang memuat limit reward. Coba mulai lagi sebentar.");
@@ -607,9 +624,12 @@ export default function MobileStudyTracker({ userId, user, accessToken = null, o
     let remoteSessionSaved = false;
     if (userId) {
       try {
-        const sessionResponse = await fetch(`https://geasture.kolab.top/api/users/${userId}/study-sessions`, {
+        const sessionResponse = await fetch(`${API_BASE_URL}/api/users/${encodeURIComponent(userId)}/study-sessions`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+          },
           body: JSON.stringify({
             task_id: current.taskId,
             task_title: current.taskTitle,
@@ -772,23 +792,52 @@ export default function MobileStudyTracker({ userId, user, accessToken = null, o
                     const isSelected = selectedTaskId === task.id;
                     const isCompleted = task.status === "completed";
                     return (
-                      <button
+                      <div
                         key={task.id}
-                        type="button"
-                        disabled={isCompleted}
-                        onClick={() => { setSelectedTaskId(task.id); setTaskError(""); }}
-                        aria-pressed={isSelected}
-                        className={`flex w-full items-center gap-3 rounded-2xl border p-3.5 text-left transition ${isCompleted ? "cursor-not-allowed border-[#F0EAE0] bg-[#F6F3EE] opacity-60" : isSelected ? "border-orange-300 bg-orange-50/70 ring-2 ring-orange-100" : "border-[#E8DFCE] bg-white hover:border-orange-200 hover:bg-orange-50/30"}`}
+                        onClick={() => {
+                          if (!isCompleted) {
+                            setSelectedTaskId(task.id);
+                            setTaskError("");
+                          }
+                        }}
+                        className={`flex w-full items-center gap-3 rounded-2xl border p-3.5 text-left transition cursor-pointer ${
+                          isCompleted
+                            ? "border-emerald-200 bg-emerald-50/40"
+                            : isSelected
+                            ? "border-orange-300 bg-orange-50/70 ring-2 ring-orange-100"
+                            : "border-slate-200 bg-white hover:border-orange-200 hover:bg-orange-50/30"
+                        }`}
                       >
-                        <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${isCompleted ? "bg-emerald-50 text-emerald-600" : isSelected ? "bg-[#D97706] text-slate-900" : "bg-[#FBF9F6] text-slate-500"}`}>
-                          {isCompleted ? <Check className="h-4 w-4" /> : <BookOpen className="h-4 w-4" />}
-                        </span>
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate text-sm font-extrabold text-slate-800">{task.title}</span>
-                          <span className="mt-0.5 block text-[11px] font-semibold text-slate-500">{statusLabel(task.status)}</span>
-                        </span>
-                        {isSelected && !isCompleted && <CheckCircle2 className="h-5 w-5 shrink-0 text-[#D97706]" />}
-                      </button>
+                        {/* Checklist button */}
+                        <button
+                          type="button"
+                          onClick={(e) => toggleTaskCompletion(task.id, e)}
+                          title={isCompleted ? "Tandai belum selesai" : "Tandai tugas selesai"}
+                          aria-label={isCompleted ? "Tandai belum selesai" : "Tandai tugas selesai"}
+                          className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition transform active:scale-90 ${
+                            isCompleted
+                              ? "bg-emerald-600 text-white shadow-sm shadow-emerald-500/30 hover:bg-emerald-700"
+                              : "border-2 border-slate-300 bg-white text-transparent hover:border-[#D97706] hover:text-[#D97706]/50"
+                          }`}
+                        >
+                          <Check className={`h-5 w-5 ${isCompleted ? "stroke-[3]" : ""}`} />
+                        </button>
+
+                        <div className="min-w-0 flex-1">
+                          <span className={`block truncate text-sm font-extrabold ${isCompleted ? "line-through text-slate-400" : "text-slate-800"}`}>
+                            {task.title}
+                          </span>
+                          <span className="mt-0.5 block text-[11px] font-semibold text-slate-500">
+                            {statusLabel(task.status)}
+                          </span>
+                        </div>
+
+                        {isSelected && !isCompleted && (
+                          <span className="rounded-full bg-orange-100 px-2 py-0.5 text-[10px] font-bold text-[#D97706]">
+                            Dipilih
+                          </span>
+                        )}
+                      </div>
                     );
                   })}
                 </div>
@@ -811,7 +860,7 @@ export default function MobileStudyTracker({ userId, user, accessToken = null, o
                     onChange={(event) => { setQuickTaskTitle(event.target.value); setTaskError(""); }}
                     onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); addQuickTask(); } }}
                     placeholder="Contoh: Baca bab 3 Biologi"
-                    className="h-11 min-w-0 flex-1 rounded-xl border border-[#E8DFCE] bg-white px-3 text-sm font-medium text-slate-800 outline-none transition placeholder:text-slate-500 focus:border-orange-400 focus:ring-2 focus:ring-orange-100"
+                    className="h-11 min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-3 text-sm font-medium text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-amber-500 focus:ring-2 focus:ring-orange-100"
                   />
                   <button type="button" onClick={addQuickTask} aria-label="Tambah quick task" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-white transition hover:bg-slate-700 focus:outline-none focus:ring-2 focus:ring-slate-400">
                     <Plus className="h-5 w-5" />
@@ -838,7 +887,7 @@ export default function MobileStudyTracker({ userId, user, accessToken = null, o
                     type="button"
                     onClick={() => setDurationMinutes(duration)}
                     aria-pressed={durationMinutes === duration}
-                    className={`rounded-2xl border px-3 py-3 text-center transition ${durationMinutes === duration ? "border-[#D97706] bg-orange-50 text-[#D97706] ring-2 ring-orange-100" : "border-[#E8DFCE] bg-white text-slate-600 hover:border-orange-200"}`}
+                    className={`rounded-2xl border px-3 py-3 text-center transition ${durationMinutes === duration ? "border-[#D97706] bg-orange-50 text-[#D97706] ring-2 ring-orange-100" : "border-slate-200 bg-white text-slate-600 hover:border-orange-200"}`}
                   >
                     <span className="block text-lg font-black">{duration}</span>
                     <span className="text-[10px] font-bold uppercase tracking-wider">menit</span>
@@ -846,8 +895,8 @@ export default function MobileStudyTracker({ userId, user, accessToken = null, o
                 ))}
               </div>
               <div className="mt-4 grid grid-cols-2 gap-2 text-[11px]">
-                <div className="rounded-xl bg-orange-50 px-3 py-2.5 text-orange-800"><span className="block font-extrabold">Selesai</span><span>{estimatedFullReward} koin termasuk bonus</span></div>
-                <div className="rounded-xl bg-[#F6F3EE] px-3 py-2.5 text-slate-600"><span className="block font-extrabold">Belum selesai</span><span>{estimatedProgressReward} koin proporsional</span></div>
+                <div className="rounded-xl bg-orange-50 px-3 py-2.5 text-amber-900"><span className="block font-extrabold">Selesai</span><span>{estimatedFullReward} koin termasuk bonus</span></div>
+                <div className="rounded-xl bg-slate-50 px-3 py-2.5 text-slate-600"><span className="block font-extrabold">Belum selesai</span><span>{estimatedProgressReward} koin proporsional</span></div>
               </div>
               <p className="mt-3 text-[10px] leading-relaxed text-slate-500">Perkiraan berdasarkan {COMPLETED_COINS_PER_MINUTE} koin per menit + bonus {COMPLETION_BONUS_COINS} saat tugas selesai. Tugas berjalan mendapat {IN_PROGRESS_COINS_PER_MINUTE} koin per menit fokus.</p>
             </section>
@@ -874,7 +923,7 @@ export default function MobileStudyTracker({ userId, user, accessToken = null, o
                 type="button"
                 onClick={startSession}
                 disabled={!selectedTask || isStudyLocked || !isRewardBudgetReady}
-                className="mt-4 flex h-14 w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#D97706] to-[#B45309] px-5 text-base font-extrabold text-white shadow-lg shadow-[#D97706]/30 transition hover:-translate-y-0.5 hover:shadow-xl focus:outline-none focus:ring-2 focus:ring-orange-400 focus:ring-offset-2 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:shadow-none"
+                className="mt-4 flex h-14 w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#D97706] to-[#B45309] px-5 text-base font-extrabold text-white shadow-lg shadow-[#D97706]/30 transition hover:-translate-y-0.5 hover:shadow-xl focus:outline-none focus:ring-2 focus:ring-amber-500 focus:ring-offset-2 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:shadow-none"
               >
                 <Play className="h-5 w-5 fill-current" /> Mulai Belajar
               </button>
@@ -882,7 +931,7 @@ export default function MobileStudyTracker({ userId, user, accessToken = null, o
           </div>
 
           <aside className="space-y-5">
-            <section className="rounded-3xl border border-orange-100 bg-gradient-to-br from-[#D97706]/15 to-[#FAF9F6] p-5 sm:p-6">
+            <section className="rounded-3xl border border-orange-100 bg-gradient-to-br from-orange-50 to-white p-5 sm:p-6">
               <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-white text-[#D97706] shadow-sm"><ShieldCheck className="h-5 w-5" /></span>
               <h2 className="mt-4 text-base font-black text-slate-900">Sesi yang tetap fokus</h2>
               <ul className="mt-3 space-y-3 text-xs leading-relaxed text-slate-600">
@@ -914,8 +963,8 @@ export default function MobileStudyTracker({ userId, user, accessToken = null, o
             </div>
           )}
 
-          <div className="overflow-hidden rounded-[32px] border border-[#E8DFCE] bg-white shadow-[0_20px_60px_rgba(15,23,42,0.08)]">
-            <div className="border-b border-[#F0EAE0] p-5 sm:p-7">
+          <div className="overflow-hidden rounded-[32px] border border-slate-200 bg-white shadow-[0_20px_60px_rgba(15,23,42,0.08)]">
+            <div className="border-b border-slate-100 p-5 sm:p-7">
               <p className="text-[10px] font-extrabold uppercase tracking-[0.16em] text-[#D97706]">Tugas aktif</p>
               <h2 className="mt-1 break-words text-xl font-black leading-snug text-slate-900">{session.taskTitle}</h2>
               <p className="mt-1 flex items-center gap-1.5 text-xs font-semibold text-slate-500"><Clock3 className="h-3.5 w-3.5" /> Pomodoro {session.durationMinutes} menit</p>
@@ -923,8 +972,8 @@ export default function MobileStudyTracker({ userId, user, accessToken = null, o
             <div className="p-6 text-center sm:p-8">
               <div className="mx-auto mb-5 flex h-14 w-14 items-center justify-center rounded-2xl bg-orange-50 text-[#D97706]"><Timer className="h-7 w-7" /></div>
               <p className="font-mono text-6xl font-black tracking-tighter text-slate-900 sm:text-7xl" aria-live="off">{formatTime(session.remainingSeconds)}</p>
-              <p className="mt-2 text-[10px] font-extrabold uppercase tracking-[0.2em] text-slate-500">{session.status === "paused" ? "Dijeda" : "Waktu tersisa"}</p>
-              <div className="mt-6 h-2 overflow-hidden rounded-full bg-[#FBF9F6]" role="progressbar" aria-label="Progres sesi fokus" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(progressPercent)}>
+              <p className="mt-2 text-[10px] font-extrabold uppercase tracking-[0.2em] text-slate-400">{session.status === "paused" ? "Dijeda" : "Waktu tersisa"}</p>
+              <div className="mt-6 h-2 overflow-hidden rounded-full bg-slate-100" role="progressbar" aria-label="Progres sesi fokus" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(progressPercent)}>
                 <div className="h-full rounded-full bg-gradient-to-r from-[#D97706] to-amber-400 transition-[width] duration-500" style={{ width: `${progressPercent}%` }} />
               </div>
               <p className="mt-2 text-right text-[10px] font-semibold text-slate-500">{Math.floor(session.focusedSeconds / 60)} menit fokus</p>
@@ -932,7 +981,7 @@ export default function MobileStudyTracker({ userId, user, accessToken = null, o
                 {session.status === "running" ? (
                   <button type="button" onClick={pauseSession} className="flex h-12 flex-1 items-center justify-center gap-2 rounded-xl border border-[#E8DFCE] bg-white text-sm font-extrabold text-slate-700 transition hover:bg-[#F6F3EE]"><Pause className="h-4 w-4" /> Jeda</button>
                 ) : (
-                  <button type="button" onClick={resumeSession} className="flex h-12 flex-1 items-center justify-center gap-2 rounded-xl bg-[#D97706] text-sm font-extrabold text-white transition hover:bg-[#B45309]"><Play className="h-4 w-4 fill-current" /> Lanjutkan</button>
+                  <button type="button" onClick={resumeSession} className="flex h-12 flex-1 items-center justify-center gap-2 rounded-xl bg-[#D97706] text-sm font-extrabold text-white transition hover:bg-amber-700"><Play className="h-4 w-4 fill-current" /> Lanjutkan</button>
                 )}
               </div>
             </div>
@@ -946,7 +995,7 @@ export default function MobileStudyTracker({ userId, user, accessToken = null, o
           <span className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-50 text-emerald-600"><CheckCircle2 className="h-7 w-7" /></span>
           <p className="mt-4 text-xs font-extrabold uppercase tracking-[0.16em] text-emerald-600">Sesi selesai</p>
           <h2 className="mt-1 text-xl font-black text-slate-900">{session.taskTitle}</h2>
-          <div className="mx-auto mt-5 inline-flex items-center gap-2 rounded-2xl bg-orange-50 px-4 py-3 text-[#D97706]"><Coins className="h-5 w-5" /><span className="text-xl font-black tabular-nums">+{(session.rewardCoins ?? 0).toLocaleString()}</span><span className="text-xs font-bold">koin</span></div>
+          <div className="mx-auto mt-5 inline-flex items-center gap-2 rounded-2xl bg-orange-50 px-4 py-3 text-[#D97706]"><Coins className="h-5 w-5" /><span className="text-xl font-black">+{(session.rewardCoins ?? 0).toLocaleString()}</span><span className="text-xs font-bold">koin</span></div>
           {session.bonusCoins ? <p className="mt-2 text-xs font-bold text-emerald-600">Termasuk bonus tugas selesai +{session.bonusCoins} koin</p> : <p className="mt-2 text-xs font-semibold text-slate-500">Tugas disimpan untuk dilanjutkan nanti.</p>}
           {session.rewardCoins === 0 && <p className="mt-2 text-xs font-semibold text-amber-700">Batas koin periode ini sudah tercapai; tidak ada koin tambahan untuk sesi ini.</p>}
           {cooldownUntilMs !== null && cooldownUntilMs > clockNow && rewardBudget.earnedCoins >= STUDY_REWARD_CAP && (
@@ -1000,8 +1049,8 @@ export default function MobileStudyTracker({ userId, user, accessToken = null, o
               <p className="mt-2 text-sm leading-relaxed text-slate-500">Pilih status tugas untuk menyimpan progres dan klaim koin.</p>
               {submissionNote && <p role="alert" className="mt-3 rounded-xl bg-amber-50 p-3 text-xs font-semibold text-amber-800">{submissionNote}</p>}
               <div className="mt-6 grid gap-3 sm:grid-cols-2">
-                <button type="button" disabled={isSubmitting} onClick={() => finishSession(true)} className="flex min-h-24 flex-col items-center justify-center rounded-2xl bg-[#D97706] px-4 py-3 text-white transition hover:bg-[#B45309] disabled:opacity-60"><CheckCircle2 className="mb-1 h-5 w-5" /><span className="text-sm font-extrabold">Selesai</span><span className="mt-0.5 text-[10px] font-semibold text-orange-100">Hingga +{sessionCompleteReward} koin termasuk bonus</span></button>
-                <button type="button" disabled={isSubmitting} onClick={() => finishSession(false)} className="flex min-h-24 flex-col items-center justify-center rounded-2xl border border-[#E8DFCE] bg-white px-4 py-3 text-slate-700 transition hover:border-orange-200 hover:bg-orange-50 disabled:opacity-60"><Clock3 className="mb-1 h-5 w-5 text-[#D97706]" /><span className="text-sm font-extrabold">Belum selesai</span><span className="mt-0.5 text-[10px] font-semibold text-slate-500">Simpan progres + hingga {sessionProgressReward} koin</span></button>
+                <button type="button" disabled={isSubmitting} onClick={() => finishSession(true)} className="flex min-h-24 flex-col items-center justify-center rounded-2xl bg-[#D97706] px-4 py-3 text-white transition hover:bg-amber-700 disabled:opacity-60"><CheckCircle2 className="mb-1 h-5 w-5" /><span className="text-sm font-extrabold">Selesai</span><span className="mt-0.5 text-[10px] font-semibold text-orange-100">Hingga +{sessionCompleteReward} koin termasuk bonus</span></button>
+                <button type="button" disabled={isSubmitting} onClick={() => finishSession(false)} className="flex min-h-24 flex-col items-center justify-center rounded-2xl border border-slate-200 bg-white px-4 py-3 text-slate-700 transition hover:border-orange-200 hover:bg-orange-50 disabled:opacity-60"><Clock3 className="mb-1 h-5 w-5 text-[#D97706]" /><span className="text-sm font-extrabold">Belum selesai</span><span className="mt-0.5 text-[10px] font-semibold text-slate-500">Simpan progres + hingga {sessionProgressReward} koin</span></button>
               </div>
               {isSubmitting && <p className="mt-4 text-xs font-semibold text-slate-500">Menyimpan sesi dan reward…</p>}
             </div>

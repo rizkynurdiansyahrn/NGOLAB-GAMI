@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import {
   Home,
   User,
@@ -11,8 +11,8 @@ import Library from "./Library";
 import GameDetail from "./GameDetail";
 import MobileLeaderboard from "./MobileLeaderboard";
 import MobilePatungan from "./MobilePatungan";
-// Gami Study (termasuk AI Study Coach) dimuat terpisah agar bundel awal ringan.
-const MobileStudyTracker = lazy(() => import("./MobileStudyTracker"));
+import MobileRewards from "./MobileRewards";
+import MobileStudyTracker from "./MobileStudyTracker";
 import Profile from "./Profile";
 import Achievement from "./Achievement";
 import Notifications from "./Notifications";
@@ -20,16 +20,8 @@ import SettingsPage from "./Settings";
 import { AppUser } from "../data/appData";
 import { Game } from "../data/dummyData";
 import EditProfileModal from "../components/EditProfileModal";
-import { API_BASE_URL, IDENTITY_API_BASE_URL, IDENTITY_PROVIDER } from "../lib/api";
-import {
-  memberIdFromProfileUser,
-  profileFetchPath,
-  profileUpdateBody,
-  profileUpdatePath,
-  profileUserMatches,
-} from "../lib/identity";
+import { API_BASE_URL } from "../lib/api";
 import { getLoyaltyBalance } from "../lib/pointlab";
-import { VOUCHER_URL } from "../lib/voucherLink";
 import { normalizeUserProfile } from "../lib/userProfile";
 import {
   buildProfileUpdatePayload,
@@ -43,6 +35,7 @@ type Tab =
   | "home"
   | "library"
   | "detail"
+  | "rewards"
   | "leaderboard"
   | "patungan"
   | "study"
@@ -81,37 +74,61 @@ export default function MobileAppLayout({
   const refreshUserProfile = useCallback(async (signal?: AbortSignal) => {
     if (!userId || !accessToken) return;
     try {
-      const response = await fetch(`${IDENTITY_API_BASE_URL}${profileFetchPath(IDENTITY_PROVIDER, userId)}`, {
+      const response = await fetch(`${API_BASE_URL}/api/users/${encodeURIComponent(userId)}/recommendations`, {
         cache: 'no-store',
         headers: { Authorization: `Bearer ${accessToken}` },
         signal,
       });
       if (!response.ok) throw new Error(`Profile request failed: ${response.status}`);
       const data = await response.json();
-      if (!profileUserMatches(IDENTITY_PROVIDER, data, userId)) throw new Error("Invalid profile response");
+      if (!data.user || String(data.user.id) !== userId) throw new Error("Invalid profile response");
       if (signal?.aborted) return;
       setUser((previous) =>
         mergeProfileFallback(normalizeUserProfile(data.user, previous), readProfileFallback(userId))
       );
       setProfileError("");
+
       // Saldo resmi Loyalty Points (loyalty_accounts.current_points) menimpa
       // angka dari profil biasa bila member & token tersedia.
-      const memberId = memberIdFromProfileUser(IDENTITY_PROVIDER, data) ?? user?.memberId ?? null;
+      const memberId = typeof data.user.memberId === "string" || typeof data.user.member_id === "string"
+        ? String(data.user.memberId ?? data.user.member_id)
+        : initialUser?.memberId ?? null;
       if (memberId && accessToken) {
         try {
           const balance = await getLoyaltyBalance(memberId, accessToken, signal);
-          if (signal?.aborted || !balance) return;
-          setUser((previous) => ({ ...previous, points: balance.currentPoints, pointsAvailable: true }));
+          if (!signal?.aborted && balance) {
+            setUser((previous) => ({ ...previous, memberId, points: balance.currentPoints, pointsAvailable: true }));
+          }
         } catch {
           // Saldo loyalty gagal dimuat: nilai terakhir dari profil tetap dipakai.
         }
       }
+
+      // Sinkronkan peringkat pemain dari leaderboard bila tersedia
+      try {
+        const lbRes = await fetch(`${API_BASE_URL}/api/leaderboard`, {
+          cache: 'no-store',
+          headers: { Authorization: `Bearer ${accessToken}` },
+          signal,
+        });
+        if (!signal?.aborted && lbRes.ok) {
+          const lbRaw = await lbRes.json();
+          const lbList = Array.isArray(lbRaw) ? lbRaw : Array.isArray(lbRaw?.leaderboard) ? lbRaw.leaderboard : [];
+          const myIdx = lbList.findIndex((item: any) => String(item.id) === String(userId));
+          if (myIdx >= 0) {
+            const resolvedRank = Number(lbList[myIdx].rank) > 0 ? Number(lbList[myIdx].rank) : myIdx + 1;
+            setUser((previous) => ({ ...previous, rank: resolvedRank }));
+          }
+        }
+      } catch {
+        // Abaikan bila leaderboard sedang tidak tersedia
+      }
     } catch (err) {
       if (signal?.aborted) return;
-      if (import.meta.env.DEV) console.warn("Gagal memperbarui profil:", err);
+      console.warn("Gagal memperbarui profil:", err);
       setProfileError("Profil belum dapat diperbarui. Data akun terakhir tetap ditampilkan.");
     }
-  }, [userId, accessToken]);
+  }, [userId, accessToken, initialUser?.memberId]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -125,7 +142,7 @@ export default function MobileAppLayout({
   };
 
   return (
-    <div className="flex flex-col min-h-screen w-full bg-[radial-gradient(ellipse_at_10%_-10%,rgba(255,85,0,0.20),transparent_50%),radial-gradient(ellipse_at_90%_30%,rgba(217,119,6,0.08),transparent_50%),linear-gradient(180deg,#FAF9F6,#FAF9F6,#FAF9F6)] font-sans relative">
+    <div className="flex flex-col min-h-screen w-full bg-[#FAF9F6] font-sans relative">
       {/* Main Page Area */}
       <div
         className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-4 pb-24"
@@ -138,10 +155,16 @@ export default function MobileAppLayout({
           <MobileDashboard
             userId={userId}
             user={user}
+            accessToken={accessToken}
             onPlay={onPlay}
             onSelectDetail={handleSelectDetail}
             onOpenProfile={() => setActiveTab("profile")}
             onOpenLeaderboard={() => setActiveTab("leaderboard")}
+            onOpenRewards={() => setActiveTab("rewards")}
+            onOpenPatungan={() => setActiveTab("patungan")}
+            onOpenNotifications={() => setActiveTab("notifications")}
+            onOpenAchievement={() => setActiveTab("achievement")}
+            onOpenSettings={() => setActiveTab("settings")}
             onLogout={onLogout}
             onRefreshUser={refreshUserProfile}
             onSeeAll={() => setActiveTab("library")}
@@ -166,10 +189,25 @@ export default function MobileAppLayout({
             onLogout={onLogout}
           />
         )}
-        {activeTab === "leaderboard" && <MobileLeaderboard user={user} onBack={() => setActiveTab("home")} />}
+        {activeTab === "rewards" && (
+          <MobileRewards
+            user={user}
+            accessToken={accessToken}
+            onRefreshUser={() => void refreshUserProfile()}
+            onPointsUpdated={(points) => setUser((previous) => ({ ...previous, points, pointsAvailable: true }))}
+          />
+        )}
+        {activeTab === "leaderboard" && (
+          <MobileLeaderboard
+            user={user}
+            accessToken={accessToken}
+            onRankResolved={(rank) => setUser((previous) => (previous.rank === rank ? previous : { ...previous, rank }))}
+          />
+        )}
         {activeTab === "profile" && (
           <Profile
             user={user}
+            accessToken={accessToken}
             onEdit={() => setIsEditProfileOpen(true)}
             onLogout={onLogout}
           />
@@ -177,29 +215,24 @@ export default function MobileAppLayout({
         {activeTab === "achievement" && <Achievement user={user} />}
         {activeTab === "notifications" && <Notifications />}
         {activeTab === "settings" && <SettingsPage />}
-        {activeTab === "patungan" && <MobilePatungan userId={userId} user={user} onRefreshUser={refreshUserProfile} />}
+        {activeTab === "patungan" && (
+          <MobilePatungan
+            userId={userId}
+            user={user}
+            accessToken={accessToken}
+            onRefreshUser={() => void refreshUserProfile()}
+          />
+        )}
         {hasOpenedStudy && (
           <div className={activeTab === "study" ? "block" : "hidden"} aria-hidden={activeTab !== "study"}>
-            <Suspense
-              fallback={
-                <div className="flex min-h-[60vh] items-center justify-center">
-                  <span
-                    role="status"
-                    aria-label="Memuat Gami Study"
-                    className="h-10 w-10 animate-spin rounded-full border-3 border-[#E8DFCE] border-t-[#D97706]"
-                  />
-                </div>
-              }
-            >
-              <MobileStudyTracker userId={userId} user={user} accessToken={accessToken} onRefreshUser={refreshUserProfile} isActive={activeTab === "study"} />
-            </Suspense>
+            <MobileStudyTracker userId={userId} user={user} accessToken={accessToken} onRefreshUser={refreshUserProfile} isActive={activeTab === "study"} />
           </div>
         )}
       </div>
 
-      {/* Bottom Floating Navigation Bar (Screenshots 3, 4, 5) */}
-      <div className="fixed bottom-0 left-0 right-0 z-40 bg-[#FBF9F6] backdrop-blur-md border-t border-[#E8DFCE] shadow-2xl py-2 px-4">
-        <div className="mx-auto flex w-full max-w-md items-center justify-around">
+      {/* Bottom Floating Navigation Bar */}
+      <div className="fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 shadow-2xl py-2 px-4">
+        <div className="mx-auto flex w-full max-w-lg items-center justify-around">
           <NavButton
             id="tab_home"
             active={activeTab === "home"}
@@ -225,18 +258,14 @@ export default function MobileAppLayout({
             label="Gami-Study"
           />
           <NavButton
-            id="tab_voucher"
-            active={false}
-            onClick={() => {
-              // Penukaran voucher/reward dikelola PoinLab: tab ini berpindah
-              // ke halaman redeem PoinLab (sesi SSO PoinLab sudah terbentuk
-              // saat login, jadi user langsung melihat halaman penukaran).
-              if (VOUCHER_URL) window.location.href = VOUCHER_URL;
-            }}
+            id="tab_reward"
+            active={activeTab === "rewards"}
+            onClick={() => setActiveTab("rewards")}
             icon={<Gift className="w-5 h-5" />}
-            label="Voucher"
+            label="Reward"
           />
           <NavButton
+            id="tab_profile"
             active={activeTab === "profile"}
             onClick={() => setActiveTab("profile")}
             icon={<User className="w-5 h-5" />}
@@ -246,76 +275,67 @@ export default function MobileAppLayout({
       </div>
 
       {isEditProfileOpen && (
-          <EditProfileModal
-            isOpen={isEditProfileOpen}
-            user={user}
-            onClose={() => setIsEditProfileOpen(false)}
-            onSave={async (updatedUser) => {
-              if (!userId || !accessToken) throw new Error("Silakan masuk kembali sebelum mengubah profil.");
-              const payload = IDENTITY_PROVIDER === "pointlab"
-                ? profileUpdateBody(IDENTITY_PROVIDER, {
-                  userId,
-                  name: updatedUser.name,
-                  phone: updatedUser.phone,
-                  avatar: updatedUser.avatar,
-                })
-                : buildProfileUpdatePayload({
-                  userId,
-                  name: updatedUser.name,
-                  phone: updatedUser.phone,
-                  avatar: updatedUser.avatar,
-                });
-              let sync: "synced" | "local" = "local";
-              let fatalError: Error | null = null;
-              let serverUser: unknown = null;
-              try {
-                const response = await fetch(`${IDENTITY_API_BASE_URL}${profileUpdatePath(IDENTITY_PROVIDER, userId)}`, {
-                  method: "PUT",
-                  headers: {
-                    "Content-Type": "application/json",
-                    Authorization: `Bearer ${accessToken}`,
-                  },
-                  body: JSON.stringify(payload),
-                });
-                const data = await response.json().catch(() => null);
-                if (response.ok) {
-                  if (!profileUserMatches(IDENTITY_PROVIDER, data, userId)) {
-                    fatalError = new Error("Data profil hasil penyimpanan belum tersedia.");
-                  } else {
-                    serverUser = data.user;
-                    sync = "synced";
-                  }
-                } else if (response.status === 401 || response.status === 403) {
-                  // Server belum mengizinkan akun ini mengubah profil — simpan di perangkat.
-                  sync = "local";
+        <EditProfileModal
+          isOpen={isEditProfileOpen}
+          user={user}
+          onClose={() => setIsEditProfileOpen(false)}
+          onSave={async (updatedUser) => {
+            if (!userId || !accessToken) throw new Error("Silakan masuk kembali sebelum mengubah profil.");
+            const payload = buildProfileUpdatePayload({
+              userId,
+              name: updatedUser.name,
+              phone: updatedUser.phone,
+              avatar: updatedUser.avatar,
+            });
+            let sync: "synced" | "local" = "local";
+            let fatalError: Error | null = null;
+            let serverUser: unknown = null;
+            try {
+              const response = await fetch(`${API_BASE_URL}/api/users/${encodeURIComponent(userId)}`, {
+                method: "PUT",
+                headers: {
+                  "Content-Type": "application/json",
+                  Authorization: `Bearer ${accessToken}`,
+                },
+                body: JSON.stringify(payload),
+              });
+              const data = await response.json().catch(() => null);
+              if (response.ok) {
+                if (!data?.user || String(data.user.id) !== userId) {
+                  fatalError = new Error("Data profil hasil penyimpanan belum tersedia.");
                 } else {
-                  fatalError = new Error(data?.error || data?.message || "Perubahan profil belum dapat disimpan.");
+                  serverUser = data.user;
+                  sync = "synced";
                 }
-              } catch {
-                // Jaringan gagal — simpan di perangkat agar perubahan tidak hilang.
+              } else if (response.status === 401 || response.status === 403) {
                 sync = "local";
-              }
-              if (fatalError) throw fatalError;
-              if (sync === "synced") {
-                clearProfileFallback(userId);
-                setUser((previous) => normalizeUserProfile(serverUser, previous));
               } else {
-                writeProfileFallback(userId, {
-                  name: updatedUser.name,
-                  phone: updatedUser.phone,
-                  avatar: updatedUser.avatar,
-                });
-                setUser((previous) => ({
-                  ...previous,
-                  name: updatedUser.name.trim(),
-                  phone: updatedUser.phone ?? "",
-                  avatar: updatedUser.avatar,
-                }));
+                fatalError = new Error(data?.message || "Perubahan profil belum dapat disimpan.");
               }
-              return { synced: sync === "synced" };
-            }}
-          />
-        )}
+            } catch {
+              sync = "local";
+            }
+            if (fatalError) throw fatalError;
+            if (sync === "synced") {
+              clearProfileFallback(userId);
+              setUser((previous) => normalizeUserProfile(serverUser, previous));
+            } else {
+              writeProfileFallback(userId, {
+                name: updatedUser.name,
+                phone: updatedUser.phone,
+                avatar: updatedUser.avatar,
+              });
+              setUser((previous) => ({
+                ...previous,
+                name: updatedUser.name.trim(),
+                phone: updatedUser.phone ?? "",
+                avatar: updatedUser.avatar,
+              }));
+            }
+            return { synced: sync === "synced" };
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -338,7 +358,7 @@ function NavButton({
       id={id}
       onClick={onClick}
       className={`flex flex-1 flex-col items-center justify-center py-1 px-1 sm:px-3 rounded-2xl transition-all ${
-        active ? "text-[#D97706] font-extrabold" : "text-slate-500 hover:text-slate-600 font-semibold"
+        active ? "text-[#D97706] font-extrabold" : "text-slate-400 hover:text-slate-600 font-semibold"
       }`}
     >
       <div className="relative">

@@ -5,26 +5,53 @@
 
 import React, { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import MobileLogin from './pages/MobileLogin';
 import LandingPage from './pages/LandingPage';
+import MobileLogin from './pages/MobileLogin';
 import MobileAppLayout from './pages/MobileAppLayout';
 import GameContainerMobile from './pages/GameContainerMobile';
 import type { AppUser } from './data/appData';
+import { API_BASE_URL } from './lib/api';
+import { normalizeUserProfile } from './lib/userProfile';
+import {
+  redirectToPointLabAuth,
+  extractTokenFromLocationHash,
+} from './lib/pointlabSso';
 import {
   loadAuthSession,
   saveAuthSession,
   clearAuthSession,
 } from './lib/authSession';
-import { normalizeUserProfile } from './lib/userProfile';
-import { IDENTITY_PROVIDER, POINTLAB_API_BASE_URL } from './lib/api';
-import { toProfilePayload } from './lib/identity';
-import { currentReturnUrl, extractTokenFromLocationHash } from './lib/pointlabSso';
 
 type MobileAppState = 'landing' | 'login' | 'hub' | 'playing';
+
+function consumeSsoTokenFromLocation(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const fromHash = extractTokenFromLocationHash(window.location.hash);
+    const searchParams = new URLSearchParams(window.location.search);
+    const fromSearch = (
+      searchParams.get('token') ||
+      searchParams.get('sso_token') ||
+      ''
+    ).trim();
+    const token = fromHash || fromSearch || null;
+    if (!token) return null;
+
+    searchParams.delete('token');
+    searchParams.delete('sso_token');
+    const cleanSearch = searchParams.toString();
+    const cleanUrl = `${window.location.pathname}${cleanSearch ? `?${cleanSearch}` : ''}`;
+    window.history.replaceState({}, document.title, cleanUrl);
+    return token;
+  } catch {
+    return null;
+  }
+}
 
 // Pulihkan sesi tersimpan sekali saat aplikasi dimuat agar refresh tidak
 // mengembalikan pengguna ke halaman login.
 const restoredSession = loadAuthSession();
+const initialSsoToken = consumeSsoTokenFromLocation();
 
 export default function App() {
   const [state, setState] = useState<MobileAppState>(
@@ -36,70 +63,55 @@ export default function App() {
     restoredSession?.user ?? null,
   );
   const [authToken, setAuthToken] = useState<string | null>(
-    restoredSession?.token ?? null,
+    initialSsoToken ?? restoredSession?.token ?? null,
   );
-  const [authNotice, setAuthNotice] = useState('');
+  const [ssoPending, setSsoPending] = useState<boolean>(Boolean(initialSsoToken));
 
-  // ── Callback Redirect-Auth dari PointLab ──────────────────────────────
-  // Setelah pengguna login/daftar di PointLab, ia dikembalikan ke aplikasi
-  // ini dengan token JWT di fragment URL (#token=...). Token diverifikasi ke
-  // GET /api/users/profile (Bearer) sebelum dipakai membuat sesi lokal.
   useEffect(() => {
-    const consumeToken = () => {
-      const token = extractTokenFromLocationHash(window.location.hash);
-      if (!token) return;
-      let cancelled = false;
-      const stripHash = () =>
-        window.history.replaceState(null, '', currentReturnUrl());
-      (async () => {
-        try {
-          const res = await fetch(`${POINTLAB_API_BASE_URL}/api/users/profile`, {
-            headers: { Authorization: `Bearer ${token}` },
-          });
-          const data = res.ok ? await res.json() : null;
-          const profileUser = data?.user;
-          if (cancelled) return;
-          stripHash();
-          if (!profileUser) {
-            setAuthNotice(
-              'Sesi dari PointLab tidak valid atau telah kedaluwarsa. Silakan masuk kembali.',
-            );
-            setState('login');
-            return;
-          }
-          const user = normalizeUserProfile(
-            toProfilePayload(IDENTITY_PROVIDER, profileUser) as unknown as AppUser,
-          );
-          saveAuthSession({ user, token });
-          setCurrentUser(user);
-          setAuthToken(token);
-          setAuthNotice('');
-          toHub();
-        } catch {
-          if (cancelled) return;
-          stripHash();
-          setAuthNotice(
-            'Gagal memverifikasi sesi PointLab. Periksa koneksi lalu coba lagi.',
-          );
-          setState('login');
-        }
-      })();
-      return () => {
-        cancelled = true;
-      };
+    if (!initialSsoToken) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch(`${API_BASE_URL}/api/users/profile`, {
+          cache: 'no-store',
+          headers: { Authorization: `Bearer ${initialSsoToken}` },
+        });
+        if (!res.ok) throw new Error(`SSO profile status ${res.status}`);
+        const data = await res.json();
+        const rawUser = data?.user ?? data;
+        if (!rawUser?.id || cancelled) return;
+        const normalized = normalizeUserProfile(rawUser);
+        saveAuthSession({ user: normalized, token: initialSsoToken });
+        setCurrentUser(normalized);
+        setAuthToken(initialSsoToken);
+        setState('hub');
+      } catch (err) {
+        console.warn('Gagal memulihkan sesi SSO dari PointLab:', err);
+      } finally {
+        if (!cancelled) setSsoPending(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
     };
-    consumeToken();
-    // Fragment bisa berubah tanpa reload penuh (mis. PWA sudah terbuka).
-    window.addEventListener('hashchange', consumeToken);
-    return () => window.removeEventListener('hashchange', consumeToken);
   }, []);
 
   // Transitions
   const toLanding = () => setState('landing');
   const toLogin = () => setState('login');
   const toHub = () => setState('hub');
+
+  const openAuth = (tab: 'login' | 'register') => {
+    // Pengguna langsung diarahkan ke portal login/register resmi PointLab
+    redirectToPointLabAuth(tab);
+  };
   
   const startGame = (gameId: string) => {
+    // Aturan bisnis: hanya member aktif yang dapat memainkan fitur mini game
+    if (!currentUser) {
+      redirectToPointLabAuth('login');
+      return;
+    }
     setActiveGame(gameId);
     setState('playing');
   };
@@ -109,22 +121,25 @@ export default function App() {
     setState('hub');
   };
 
-  // Pengunjung dari landing page masuk ke halaman login/daftar.
-  const openAuth = (tab: 'login' | 'register') => {
-    setAuthTab(tab);
-    toLogin();
-  };
+  if (ssoPending && !currentUser) {
+    return (
+      <div className="min-h-screen w-full bg-[#FAF9F6] flex items-center justify-center p-6">
+        <div role="status" className="rounded-3xl bg-white border border-slate-200 px-6 py-5 shadow-lg text-sm font-bold text-slate-700">
+          Menghubungkan sesi akun dari PointLab...
+        </div>
+      </div>
+    );
+  }
 
   return (
-    <div className="min-h-screen w-full bg-[#F3F4F8] flex justify-center selection:bg-[#FF5500]/30 selection:text-slate-900">
+    <div className="min-h-screen w-full bg-[#FAF9F6] flex justify-center selection:bg-[#D97706]/30 selection:text-slate-900">
       <AnimatePresence mode="wait">
-        {/* Landing page publik untuk pengunjung yang belum masuk akun. */}
         {state === 'landing' && !currentUser && (
-          <motion.div 
+          <motion.div
             className="w-full"
             key="landing"
-            initial={{ opacity: 0 }} 
-            animate={{ opacity: 1 }} 
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
           >
             <LandingPage onOpenAuth={openAuth} />
@@ -139,19 +154,18 @@ export default function App() {
             animate={{ y: 0, opacity: 1 }} 
             exit={{ y: -20, opacity: 0 }}
           >
-            <MobileLogin
+            <MobileLogin 
               initialTab={authTab}
               onBackHome={toLanding}
-              authNotice={authNotice}
-              onAuthenticated={(session) => {
-                // Login/daftar langsung berhasil lewat API PoinLab:
-                // simpan sesi dan buka hub seperti alur redirect SSO.
+              onLogin={(session) => {
+                if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
+                  document.activeElement.blur();
+                }
                 saveAuthSession(session);
                 setCurrentUser(session.user);
                 setAuthToken(session.token);
-                setAuthNotice('');
                 toHub();
-              }}
+              }} 
             />
           </motion.div>
         )}
