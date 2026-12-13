@@ -158,11 +158,41 @@ export function createStudyCoachApp(env = process.env) {
   app.get("/api/study-coach/kms/documents/:id/content", studyCoachAuth, studyCoachRateLimit, async (req, res) => {
     try {
       const doc = await kms.getDocument(req.params.id);
-      const text = await kms.getDocumentContent(req.params.id);
+      const raw = await kms.getDocumentContentBuffer(req.params.id);
+      const looksPdf = raw.length > 5 && raw.subarray(0, 5).toString("latin1") === "%PDF-";
+      let content;
+      if (looksPdf) {
+        // KMS /view mengembalikan byte PDF mentah untuk berkas PDF, bukan teks.
+        // Ekstrak teksnya di server supaya materi yang dimuat jadi teks nyata,
+        // bukan sampah binary yang membuat RAG gagal menjawab.
+        const safeTitle =
+          (typeof doc?.title === "string" ? doc.title : "dokumen")
+            .replace(/[^\w\-. ]+/g, "_")
+            .slice(0, 120) || "dokumen";
+        const extracted = await extractSourceFile({
+          buffer: raw,
+          originalname: `${safeTitle}.pdf`,
+        });
+        content = extracted.sections
+          .map((section) => section.text)
+          .filter(Boolean)
+          .join("\n\n")
+          .trim();
+        if (!content) {
+          res.status(422).json({
+            success: false,
+            error:
+              "Teks dari dokumen PDF ini tidak dapat dibaca (mungkin hasil pindaian tanpa lapisan teks).",
+          });
+          return;
+        }
+      } else {
+        content = raw.toString("utf8");
+      }
       res.json({
         success: true,
         document: doc,
-        content: text,
+        content,
       });
     } catch (err) {
       res.status(502).json({
