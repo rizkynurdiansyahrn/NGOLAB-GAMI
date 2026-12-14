@@ -59,6 +59,15 @@ export function createKmsStudyClient(env = process.env) {
     return await res.text();
   }
 
+  async function getDocumentContentBuffer(documentId) {
+    const res = await fetch(`${baseUrl}/api/documents/${encodeURIComponent(documentId)}/view`, {
+      headers: { "X-API-Key": apiKey },
+      signal: AbortSignal.timeout(20_000)
+    });
+    if (!res.ok) throw new KmsServiceError("Gagal membaca konten dokumen KMS", { upstreamStatus: res.status });
+    return Buffer.from(await res.arrayBuffer());
+  }
+
   async function uploadDocument({ fileBuffer, fileName, title, category, department, notes, orgId = organizationId }) {
     const form = new FormData();
     const blob = new Blob([fileBuffer]);
@@ -131,25 +140,50 @@ export function createKmsStudyClient(env = process.env) {
     const activeSourceList = Array.isArray(sources) ? sources : [];
     const primarySource = activeSourceList.find(s => s.enabled) || activeSourceList[0];
 
+    const normalizeName = (value) =>
+      String(value || "")
+        .toLowerCase()
+        .replace(/[\u2013\u2014\u2012]/g, "-")
+        .replace(/\.[^/.]+$/, "")
+        .replace(/\s+/g, " ")
+        .trim();
+
+    const firstSourceText = (source) =>
+      source?.sections?.length
+        ? source.sections.map((section) => section.text || "").join("\n")
+        : "";
+
     if (kmsResponse.sources && Array.isArray(kmsResponse.sources)) {
       for (const [idx, src] of kmsResponse.sources.entries()) {
-        // Cari apakah ada source di frontend yang namanya cocok dengan dokumen KMS
-        const matchedSource = activeSourceList.find(s => 
-          s.id === src.document_id || 
-          s.name.toLowerCase().includes((src.document_name || '').toLowerCase().replace(/\.[^/.]+$/, "")) ||
-          (src.document_name || '').toLowerCase().includes(s.name.toLowerCase().replace(/\.[^/.]+$/, ""))
-        ) || primarySource;
+        const docId = typeof src.document_id === "string" ? src.document_id : "";
+        const docName = normalizeName(src.document_name);
+        // Cocokkan dengan materi aktif pengguna; kutipan diambil dari sumber yang
+        // BENAR-BENAR cocok, bukan jatuh ke sumber pertama (bug sitasi lama membuat
+        // semua rujukan menampilkan kutipan sumber pertama yang sama).
+        const matchedSource =
+          activeSourceList.find((s) => docId && s.id === docId) ||
+          activeSourceList.find((s) => {
+            const name = normalizeName(s.name);
+            return name && docName && (name.includes(docName) || docName.includes(name));
+          });
 
-        const sourceId = matchedSource ? matchedSource.id : (src.document_id || `kms-doc-${idx + 1}`);
+        const sourceId = matchedSource ? matchedSource.id : (docId || `kms-doc-${idx + 1}`);
         const sourceName = src.document_name || (matchedSource ? matchedSource.name : "KMS Repository");
         const location = src.page ? `Halaman ${src.page}` : (src.chunk_id ? `Bagian ${src.chunk_id}` : "Repositori Dokumen");
-        
+
         let quote = "";
-        if (matchedSource && matchedSource.sections && matchedSource.sections.length) {
-          quote = matchedSource.sections[0].text.slice(0, 150);
+        if (matchedSource) {
+          quote = firstSourceText(matchedSource).slice(0, 150);
+        } else if (typeof src.content === "string" && src.content.trim()) {
+          quote = src.content.trim().slice(0, 150);
+        } else if (typeof src.text === "string" && src.text.trim()) {
+          quote = src.text.trim().slice(0, 150);
+        } else if (typeof src.chunk_text === "string" && src.chunk_text.trim()) {
+          quote = src.chunk_text.trim().slice(0, 150);
         } else if (passages && passages[idx]) {
           quote = passages[idx].text.slice(0, 150);
-        } else {
+        }
+        if (!quote.trim()) {
           quote = `Kutipan resmi dari dokumen ${sourceName}`;
         }
 
@@ -157,7 +191,7 @@ export function createKmsStudyClient(env = process.env) {
           sourceId,
           sourceName,
           location,
-          quote: quote.padEnd(15, ".")
+          quote,
         });
       }
     }
@@ -192,6 +226,7 @@ export function createKmsStudyClient(env = process.env) {
     listDocuments,
     getDocument,
     getDocumentContent,
+    getDocumentContentBuffer,
     uploadDocument,
     queryRag,
     answer,
