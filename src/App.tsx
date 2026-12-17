@@ -20,6 +20,8 @@ import {
   loadAuthSession,
   saveAuthSession,
   clearAuthSession,
+  touchAuthSession,
+  isAuthSessionExpired,
 } from './lib/authSession';
 
 type MobileAppState = 'landing' | 'login' | 'hub' | 'playing';
@@ -95,6 +97,45 @@ export default function App() {
       cancelled = true;
     };
   }, []);
+
+  // Auto-logout saat pengguna idle melebihi batas sesi (3 jam tanpa aktivitas).
+  useEffect(() => {
+    if (!currentUser) return;
+    let lastTouch = 0;
+    const recordActivity = () => {
+      const now = Date.now();
+      // Throttle penulisan: cukup catat aktivitas tiap 30 detik.
+      if (now - lastTouch < 30_000) return;
+      lastTouch = now;
+      touchAuthSession();
+    };
+    const events: Array<keyof WindowEventMap> = [
+      "pointerdown",
+      "keydown",
+      "scroll",
+      "mousemove",
+      "touchstart",
+    ];
+    events.forEach((event) =>
+      window.addEventListener(event, recordActivity, { passive: true }),
+    );
+    const logoutIfIdle = () => {
+      if (!isAuthSessionExpired()) return;
+      clearAuthSession();
+      setCurrentUser(null);
+      setAuthToken(null);
+      setState("landing");
+    };
+    const timer = window.setInterval(logoutIfIdle, 60_000);
+    document.addEventListener("visibilitychange", logoutIfIdle);
+    return () => {
+      events.forEach((event) =>
+        window.removeEventListener(event, recordActivity),
+      );
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", logoutIfIdle);
+    };
+  }, [currentUser]);
 
   // Transitions
   const toLanding = () => setState('landing');

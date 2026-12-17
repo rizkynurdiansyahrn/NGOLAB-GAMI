@@ -21,6 +21,9 @@ import {
 import { AppUser } from "../data/appData";
 import { earnPoints } from "../lib/pointlab";
 import { API_BASE_URL } from "../lib/api";
+import { getAuthSessionId } from "../lib/authSession";
+import { buildStudyNotebookKey } from "../lib/sessionPolicy";
+import { deleteStaleNotebooks } from "../lib/studyNotebook";
 import AIStudyCoach from "../components/AIStudyCoach";
 
 export type TaskStatus = "todo" | "in_progress" | "completed";
@@ -165,6 +168,7 @@ function statusLabel(status: TaskStatus): string {
 
 export default function MobileStudyTracker({ userId, user, accessToken = null, onRefreshUser, isActive = true }: MobileStudyTrackerProps) {
   const storageKey = `gami_study_${userId ?? "guest"}`;
+  const studySessionId = useMemo(() => getAuthSessionId(), [userId]);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [selectedTaskId, setSelectedTaskId] = useState("");
   const [session, setSession] = useState<StudySession | null>(null);
@@ -204,6 +208,13 @@ export default function MobileStudyTracker({ userId, user, accessToken = null, o
     sessionRef.current = nextSession;
     setSession(nextSession);
   };
+
+  // Bersihkan notebook sesi login lama milik user ini (riwayat Study Coach
+  // hanya berlaku per sesi login). Notebook sesi aktif dipertahankan.
+  useEffect(() => {
+    if (!userId || !studySessionId) return;
+    void deleteStaleNotebooks(userId, studySessionId).catch(() => {});
+  }, [userId, studySessionId]);
 
   useEffect(() => {
     const savedTasks = readJson<Task[] | null>(`${storageKey}_tasks`, null);
@@ -1035,7 +1046,7 @@ export default function MobileStudyTracker({ userId, user, accessToken = null, o
         <AIStudyCoach
           taskTitle={session?.taskTitle ?? selectedTask?.title}
           durationMinutes={session?.durationMinutes ?? durationMinutes}
-          conversationKey={`${userId ?? "guest"}:${session?.taskId ?? selectedTaskId ?? "none"}`}
+          conversationKey={buildStudyNotebookKey(userId, studySessionId, session?.taskId ?? selectedTaskId ?? "none")}
         />
       </section>
 

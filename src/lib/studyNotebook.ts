@@ -194,3 +194,43 @@ export async function writeNotebook(
     database.close();
   }
 }
+
+/**
+ * Hapus notebook milik pengguna yang berasal dari sesi login lain (lama).
+ * Dipanggil saat pengguna login supaya riwayat dan materi sesi sebelumnya
+ * tidak menumpuk di penyimpanan browser. Notebook sesi aktif dipertahankan.
+ */
+export async function deleteStaleNotebooks(
+  userId: string,
+  keepSessionId: string,
+): Promise<void> {
+  if (!userId || !keepSessionId) return;
+  const database = await openDatabase();
+  try {
+    const keys = await new Promise<IDBValidKey[]>((resolve, reject) => {
+      const transaction = database.transaction("notebooks", "readonly");
+      const request = transaction.objectStore("notebooks").getAllKeys();
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => resolve(request.result as IDBValidKey[]);
+    });
+    const userPrefix = `${userId}:`;
+    const keepPrefix = `${userId}:${keepSessionId}:`;
+    const staleKeys = keys.filter(
+      (key) =>
+        typeof key === "string" &&
+        key.startsWith(userPrefix) &&
+        !key.startsWith(keepPrefix),
+    );
+    if (!staleKeys.length) return;
+    await new Promise<void>((resolve, reject) => {
+      const transaction = database.transaction("notebooks", "readwrite");
+      const store = transaction.objectStore("notebooks");
+      staleKeys.forEach((key) => store.delete(key));
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error);
+    });
+  } finally {
+    database.close();
+  }
+}
