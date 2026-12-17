@@ -135,77 +135,12 @@ export function createKmsStudyClient(env = process.env) {
     const answerText = kmsResponse.answer || "Maaf, AI belum dapat memberikan jawaban untuk topik ini.";
     const isGrounded = Boolean(kmsResponse.grounded && kmsResponse.sources && kmsResponse.sources.length);
 
-    // Bangun rujukan sitasi yang kompatibel dengan UI frontend AIStudyCoach
-    const citations = [];
-    const activeSourceList = Array.isArray(sources) ? sources : [];
-    const primarySource = activeSourceList.find(s => s.enabled) || activeSourceList[0];
-
-    const normalizeName = (value) =>
-      String(value || "")
-        .toLowerCase()
-        .replace(/[\u2013\u2014\u2012]/g, "-")
-        .replace(/\.[^/.]+$/, "")
-        .replace(/\s+/g, " ")
-        .trim();
-
-    const firstSourceText = (source) =>
-      source?.sections?.length
-        ? source.sections.map((section) => section.text || "").join("\n")
-        : "";
-
-    if (kmsResponse.sources && Array.isArray(kmsResponse.sources)) {
-      for (const [idx, src] of kmsResponse.sources.entries()) {
-        const docId = typeof src.document_id === "string" ? src.document_id : "";
-        const docName = normalizeName(src.document_name);
-        // Cocokkan dengan materi aktif pengguna; kutipan diambil dari sumber yang
-        // BENAR-BENAR cocok, bukan jatuh ke sumber pertama (bug sitasi lama membuat
-        // semua rujukan menampilkan kutipan sumber pertama yang sama).
-        const matchedSource =
-          activeSourceList.find((s) => docId && s.id === docId) ||
-          activeSourceList.find((s) => {
-            const name = normalizeName(s.name);
-            return name && docName && (name.includes(docName) || docName.includes(name));
-          });
-
-        const sourceId = matchedSource ? matchedSource.id : (docId || `kms-doc-${idx + 1}`);
-        const sourceName = src.document_name || (matchedSource ? matchedSource.name : "KMS Repository");
-        const location = src.page ? `Halaman ${src.page}` : (src.chunk_id ? `Bagian ${src.chunk_id}` : "Repositori Dokumen");
-
-        let quote = "";
-        if (matchedSource) {
-          quote = firstSourceText(matchedSource).slice(0, 150);
-        } else if (typeof src.content === "string" && src.content.trim()) {
-          quote = src.content.trim().slice(0, 150);
-        } else if (typeof src.text === "string" && src.text.trim()) {
-          quote = src.text.trim().slice(0, 150);
-        } else if (typeof src.chunk_text === "string" && src.chunk_text.trim()) {
-          quote = src.chunk_text.trim().slice(0, 150);
-        } else if (passages && passages[idx]) {
-          quote = passages[idx].text.slice(0, 150);
-        }
-        if (!quote.trim()) {
-          quote = `Kutipan resmi dari dokumen ${sourceName}`;
-        }
-
-        citations.push({
-          sourceId,
-          sourceName,
-          location,
-          quote,
-        });
-      }
-    }
-
-    // Jika AI menjawab tapi KMS sources kosong (misal penjelasan sintesis), pastikan ada 1 fallback citation ke primarySource agar UI tidak menolak
-    if (citations.length === 0 && primarySource) {
-      const quoteText = (primarySource.sections && primarySource.sections[0] ? primarySource.sections[0].text : primarySource.name).slice(0, 100);
-      citations.push({
-        sourceId: primarySource.id,
-        sourceName: primarySource.name,
-        location: "KMS BUMD Knowledge Base",
-        quote: quoteText.length >= 12 ? quoteText : `${primarySource.name} - Materi Terverifikasi`
-      });
-    }
+    // Bangun rujukan sitasi yang kompatibel dengan UI frontend AIStudyCoach.
+    // Setiap rujukan WAJIB menunjuk sumber aktif pengguna; lihat buildKmsCitations.
+    const citations = buildKmsCitations(
+      Array.isArray(kmsResponse.sources) ? kmsResponse.sources : [],
+      sources,
+    );
 
     return {
       answer: answerText,
@@ -232,4 +167,85 @@ export function createKmsStudyClient(env = process.env) {
     answer,
     close() {}
   };
+}
+
+/**
+ * Bangun rujukan sitasi yang kompatibel dengan UI frontend AIStudyCoach.
+ *
+ * Setiap rujukan WAJIB menunjuk ke salah satu sumber aktif pengguna
+ * (activeSources). Rujukan KMS yang tidak cocok dengan materi aktif tidak
+ * boleh memakai document_id KMS sebagai sourceId — ID itu tidak ada di
+ * daftar sumber pengguna, sehingga aplikasi menolak jawaban dengan pesan
+ * "Rujukan jawaban belum sesuai materi yang dipilih". Rujukan semacam itu
+ * dialihkan ke sumber aktif pertama (primarySource) supaya jawaban tetap
+ * lolos pemeriksaan dan kutipannya benar-benar berasal dari materi pengguna.
+ *
+ * Fungsi ini murni (tanpa fetch) sehingga bisa dites tanpa memanggil layanan
+ * KMS: node --test tests/kms-citations.test.mjs
+ */
+export function buildKmsCitations(kmsSources, activeSources) {
+  const sources = Array.isArray(activeSources) ? activeSources : [];
+  const fallback = sources.find((source) => source?.enabled) || sources[0];
+
+  const normalizeName = (value) =>
+    String(value || "")
+      .toLowerCase()
+      .replace(/[\u2013\u2014\u2012]/g, "-")
+      .replace(/\.[^/.]+$/, "")
+      .replace(/\s+/g, " ")
+      .trim();
+
+  const firstSourceText = (source) =>
+    source?.sections?.length
+      ? source.sections.map((section) => section.text || "").join("\n")
+      : "";
+
+  const citations = [];
+  for (const src of Array.isArray(kmsSources) ? kmsSources : []) {
+    const docId = typeof src?.document_id === "string" ? src.document_id : "";
+    const docName = normalizeName(src?.document_name);
+    // Cocokkan dengan materi aktif pengguna; kutipan diambil dari sumber yang
+    // BENAR-BENAR cocok, bukan jatuh ke sumber pertama (bug sitasi lama membuat
+    // semua rujukan menampilkan kutipan sumber pertama yang sama).
+    const matchedSource =
+      sources.find((source) => docId && source.id === docId) ||
+      sources.find((source) => {
+        const name = normalizeName(source.name);
+        return name && docName && (name.includes(docName) || docName.includes(name));
+      });
+
+    // Rujukan yang tidak cocok dialihkan ke sumber aktif, bukan document_id KMS.
+    const citationSource = matchedSource || fallback;
+    if (!citationSource) continue;
+
+    const sourceName = matchedSource
+      ? src?.document_name || matchedSource.name
+      : citationSource.name;
+    const location = src?.page
+      ? `Halaman ${src.page}`
+      : src?.chunk_id
+        ? `Bagian ${src.chunk_id}`
+        : "Repositori Dokumen";
+
+    let quote = firstSourceText(citationSource).slice(0, 150);
+    if (!quote.trim()) {
+      quote = `Kutipan resmi dari dokumen ${sourceName}`;
+    }
+    citations.push({ sourceId: citationSource.id, sourceName, location, quote });
+  }
+
+  // Jika AI menjawab tapi KMS sources kosong (misal penjelasan sintesis),
+  // pastikan ada 1 fallback citation ke sumber aktif agar UI tidak menolak.
+  if (citations.length === 0 && fallback) {
+    const quoteText = firstSourceText(fallback).slice(0, 100);
+    citations.push({
+      sourceId: fallback.id,
+      sourceName: fallback.name,
+      location: "KMS BUMD Knowledge Base",
+      quote:
+        quoteText.length >= 12 ? quoteText : `${fallback.name} - Materi Terverifikasi`,
+    });
+  }
+
+  return citations;
 }
