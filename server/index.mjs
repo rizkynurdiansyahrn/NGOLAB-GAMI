@@ -64,6 +64,20 @@ if (existsSync(path.join(distPath, "index.html"))) {
 
 app.listen(port, "0.0.0.0", () => {
   console.log(`Ngolab Gami API listening on http://localhost:${port}`);
+  const provider = (process.env.STUDY_COACH_AI_PROVIDER || "").trim().toLowerCase();
+  const hasGemini = Boolean(process.env.GEMINI_API_KEY?.trim());
+  const useGemini = provider === "gemini" || (!provider && hasGemini);
+  if (useGemini) {
+    if (hasGemini)
+      console.log(
+        `Study Coach AI: Gemini (${process.env.GEMINI_MODEL?.trim() || "gemini-3.5-flash-lite"})`,
+      );
+    else
+      console.warn(
+        "Study Coach AI: Gemini dipilih, tetapi GEMINI_API_KEY belum diisi. Jawaban memakai grounding lokal.",
+      );
+    return;
+  }
   const hasRag = Boolean(process.env.RAG_API_URL?.trim() && process.env.RAG_API_KEY?.trim());
   const hasKms = Boolean((process.env.KMS_RAG_API_KEY || process.env.RAG_API_KEY || "").trim());
   if (!hasRag && !hasKms)

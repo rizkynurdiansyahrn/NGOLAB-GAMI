@@ -31,6 +31,15 @@ Jika layanan unggah tidak tersedia saat pengembangan, hentikan proses pengembang
 
 Ekstraksi PDF menggunakan [pdf-parse](https://github.com/mehmet-kozan/pdf-parse); DOCX dibaca sebagai teks menggunakan [Mammoth](https://github.com/mwilliamson/mammoth.js). File diproses sementara dalam proses Node terpisah dengan batas waktu 30 detik, kemudian teksnya dikembalikan ke browser. File asli tidak disimpan di server. Proses terpisah menghindari pola `worker_threads` yang memiliki [laporan crash PDF.js di Windows](https://github.com/mozilla/pdf.js/issues/21934). Jika pembaca file berhenti, permintaan mengembalikan error yang dapat dibaca dan server aplikasi tetap berjalan.
 
+## Penyedia jawaban AI: Gemini (sementara)
+
+Jawaban AI Study Coach dapat dihasilkan oleh Gemini API tanpa mengindeks materi ke layanan RAG. Variabel `STUDY_COACH_AI_PROVIDER` menentukan penyedianya:
+
+- `gemini` — passage materi tetap dipilih lokal di server (BM25, `retrievePassages`), lalu Gemini menyusun jawaban yang wajib merujuk passage tersebut. Hasilnya tetap diperiksa `validateGroundedAnswer`, jadi kutipan dan nomor rujukan berasal dari materi pengguna. Bila Gemini gagal, jawaban turun ke grounding lokal, bukan ke layanan RAG.
+- `rag` — alur lama: `rag.aiones.app`, lalu KMS KnowBase, lalu grounding lokal.
+
+Bila `STUDY_COACH_AI_PROVIDER` dikosongkan, `gemini` dipakai otomatis selama `GEMINI_API_KEY` terisi; selain itu tetap `rag`. Variabel baru: `GEMINI_API_KEY` (hanya dibaca server) dan `GEMINI_MODEL` (bawaan `gemini-3.5-flash-lite`). Unggah materi tetap memakai ekstraksi lokal (pdf-parse/mammoth) dan repositori KMS tetap berjalan seperti sebelumnya.
+
 ## Kontrak jawaban berdasarkan sumber
 
 - `POST /api/study-coach/sources/file`: multipart dengan satu field file bernama `file`. Mengembalikan sumber dengan `id`, `name`, `kind`, dan `sections` berisi teks serta nomor halaman PDF.

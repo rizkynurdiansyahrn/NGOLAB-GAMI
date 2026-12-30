@@ -8,6 +8,7 @@ import {
 import { extractSourceFile } from "./source-extraction.mjs";
 import { createRagStudyClient, RagServiceError } from "./rag-study-client.mjs";
 import { createKmsStudyClient, KmsServiceError } from "./kms-study-client.mjs";
+import { createGeminiStudyClient, GeminiServiceError } from "./gemini-study-client.mjs";
 import {
   validateSources,
   retrievePassages,
@@ -18,10 +19,27 @@ export function createStudyCoachApp(env = process.env) {
   const app = express();
   const rag = createRagStudyClient(env);
   const kms = createKmsStudyClient(env);
+  const gemini = createGeminiStudyClient(env);
   app.locals.closeStudyCoach = () => {
     rag.close();
     kms.close();
   };
+
+  // Penyedia jawaban Study Coach.
+  // "gemini" = sementara memakai Gemini API (kuota RAG sedang mencapai batas);
+  // "rag"    = alur lama (rag.aiones.app lalu KMS lalu grounding lokal).
+  // Bila STUDY_COACH_AI_PROVIDER tidak diisi, Gemini dipilih otomatis saat
+  // GEMINI_API_KEY tersedia, selain itu tetap memakai layanan RAG.
+  const providerEnv =
+    typeof env.STUDY_COACH_AI_PROVIDER === "string"
+      ? env.STUDY_COACH_AI_PROVIDER.trim().toLowerCase()
+      : "";
+  const effectiveProvider =
+    providerEnv === "gemini" || providerEnv === "rag"
+      ? providerEnv
+      : gemini.configured
+        ? "gemini"
+        : "rag";
 
   app.disable("x-powered-by");
   app.use(express.json({ limit: "2mb" }));
@@ -100,18 +118,28 @@ export function createStudyCoachApp(env = process.env) {
   }
 
 
-  // Health check endpoint dengan rincian KMS BUMD Multi-Tenant RAG
+  // Health check endpoint dengan rincian penyedia jawaban Study Coach
   app.get("/api/health", (_req, res) => {
     const ragUrlRaw = String(env.RAG_API_URL || "").trim().toLowerCase();
-    const useDedicatedRag = rag.configured && !ragUrlRaw.includes("ragkms.");
+    const useDedicatedRag =
+      effectiveProvider !== "gemini" && rag.configured && !ragUrlRaw.includes("ragkms.");
+    const useGemini = effectiveProvider === "gemini" && gemini.configured;
+    const legacyConfigured =
+      effectiveProvider !== "gemini" && (useDedicatedRag || kms.configured);
     res.json({
       ok: true,
-      studyCoachConfigured: useDedicatedRag || kms.configured,
-      studyCoachMode: useDedicatedRag
-        ? "RAG_ONLINE"
-        : kms.configured
-          ? "KMS_RAG_ONLINE"
-          : "LOCAL_GROUNDING",
+      studyCoachConfigured: useGemini || legacyConfigured,
+      studyCoachMode: useGemini
+        ? "GEMINI"
+        : effectiveProvider === "gemini"
+          ? "LOCAL_GROUNDING"
+          : useDedicatedRag
+            ? "RAG_ONLINE"
+            : kms.configured
+              ? "KMS_RAG_ONLINE"
+              : "LOCAL_GROUNDING",
+      studyCoachProvider: effectiveProvider,
+      studyCoachModel: useGemini ? gemini.model : undefined,
       timestamp: new Date().toISOString(),
     });
   });
@@ -333,9 +361,37 @@ export function createStudyCoachApp(env = process.env) {
       if (!res.writableEnded) requestController.abort();
     });
 
-    // 1. Prioritas Utama: Layanan RAG (rag.aiones.app) dengan alur transien
+    // 1. Prioritas Utama (sementara): Gemini API atas passage materi yang dipilih lokal
+    if (effectiveProvider === "gemini" && gemini.configured) {
+      try {
+        const geminiPayload = await gemini.answer({
+          message,
+          history,
+          passages,
+          taskTitle,
+          durationMinutes,
+          signal: AbortSignal.any([
+            AbortSignal.timeout(60_000),
+            requestController.signal,
+          ]),
+        });
+
+        const grounded = validateGroundedAnswer(geminiPayload, passages);
+        res.json({
+          ...grounded,
+          coverage: { usedPassages: passages.length, totalPassages },
+          model: gemini.model,
+        });
+        return;
+      } catch (err) {
+        console.warn("Gemini query failed, using local grounding:", err.message);
+      }
+    }
+
+    // 2. Layanan RAG (rag.aiones.app): hanya saat provider "rag"
     const ragUrlRaw = String(env.RAG_API_URL || "").trim().toLowerCase();
-    const useDedicatedRag = rag.configured && !ragUrlRaw.includes("ragkms.");
+    const useDedicatedRag =
+      effectiveProvider !== "gemini" && rag.configured && !ragUrlRaw.includes("ragkms.");
     if (useDedicatedRag) {
       try {
         const payload = await rag.answer({
@@ -361,8 +417,9 @@ export function createStudyCoachApp(env = process.env) {
       }
     }
 
-    // 2. Fallback Online: KMS BUMD Multi-Tenant RAG (KnowBase / DeepSeek)
-    if (kms.configured) {
+    // 3. Fallback Online: KMS BUMD Multi-Tenant RAG (KnowBase / DeepSeek)
+    // Hanya dipakai saat provider bukan "gemini".
+    if (effectiveProvider !== "gemini" && kms.configured) {
       try {
         const kmsPayload = await kms.answer({
           message,
